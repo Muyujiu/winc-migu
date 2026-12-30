@@ -63,16 +63,16 @@
 ### 方式一：通过 Git 地址安装（推荐，自动下载对应平台二进制）
 1. 打开 Winc → **设置 › 插件 › 添加插件**。
 2. 填入仓库地址：`https://github.com/Muyujiu/winc-migu`。
-3. 首个版本 Release 发布后，Winc 会自动根据 `plugin.json` 中的 `main.binaries` 下载本机平台对应的预编译 ZIP，校验字节数与 SHA-256，并解压到 `.winc-bin/` 目录。
+3. Winc 会自动根据 `plugin.json` 中的 `main.binaries` 下载本机平台对应的预编译 ZIP，校验字节数与 SHA-256，并解压到 `.winc-bin/` 目录。
+4. 启用插件并同意权限：
+   - `file`（`scope: "all"`）：允许读取与修改当前工作区、独立打开的文件及未命名缓冲区的文本（Winc 对 `winc/getEditor`、`winc/applyEdit`、`winc/setSelection` 与文档同步都会核对文件权限）；
+   - `commands`：允许使用 `winc/setSelection` 定位到重复行或提取匹配项；
+   - 受限 `process`：仅允许启动 `${plugin:dir}/.winc-bin/migu`（Windows 为 `migu.exe`）。
 
 ### 方式二：本地开发加载
-本地目录原地加载时 Winc 不会自动下载 `main.binaries`，请先编译到清单对应的路径：
+本地目录原地加载时 Winc 不会自动下载 `main.binaries`，当前 `plugin.json` 指向 `./.winc-bin/migu`（Windows 为 `./.winc-bin/migu.exe`），请先编译：
 
 ```bash
-# 尚未发布 Release 前，plugin.json 指向 ./migu（Windows 为 ./migu.exe）
-go build -trimpath -ldflags="-s -w" -o migu .
-
-# 首个 Release 写入 main.binaries 后，plugin.json 指向 ./.winc-bin/migu（Windows 为 ./.winc-bin/migu.exe）
 mkdir -p .winc-bin
 go build -trimpath -ldflags="-s -w" -o .winc-bin/migu .
 ```

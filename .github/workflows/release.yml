@@ -159,6 +159,7 @@ jobs:
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
           manifest["version"] = version
           manifest["permissions"] = [
+              {"kind": "file", "scope": "all"},
               "commands",
               {"kind": "process", "command": "${plugin:dir}/.winc-bin/migu"},
               {"kind": "process", "command": "${plugin:dir}/.winc-bin/migu.exe"},

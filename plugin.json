@@ -11,6 +11,10 @@
     "tools"
   ],
   "permissions": [
+    {
+      "kind": "file",
+      "scope": "all"
+    },
     "commands",
     {
       "kind": "process",
