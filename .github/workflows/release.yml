@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build 6-Platform Binaries & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG (expected e.g. v0.1.0)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Run vet and tests
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Cross-compile and pack ZIP archives
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, zipfile
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          dist = Path("dist")
+
+          targets = [
+              ("macos-arm64",   "darwin",  "arm64", "migu",     True),
+              ("macos-x64",     "darwin",  "amd64", "migu",     True),
+              ("linux-arm64",   "linux",   "arm64", "migu",     True),
+              ("linux-x64",     "linux",   "amd64", "migu",     True),
+              ("windows-arm64", "windows", "arm64", "migu.exe", False),
+              ("windows-x64",   "windows", "amd64", "migu.exe", False),
+          ]
+
+          binaries = {}
+          checksums = []
+
+          for winc_target, goos, goarch, bin_name, is_unix in targets:
+              build_dir = dist / winc_target
+              build_dir.mkdir(parents=True, exist_ok=True)
+              bin_path = build_dir / bin_name
+
+              env = os.environ.copy()
+              env["CGO_ENABLED"] = "0"
+              env["GOOS"] = goos
+              env["GOARCH"] = goarch
+              print(f"Building {winc_target} ({goos}/{goarch})...")
+              subprocess.run(
+                  ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(bin_path), "."],
+                  env=env,
+                  check=True,
+              )
+
+              zip_name = f"migu-{tag}-{winc_target}.zip"
+              zip_path = dist / zip_name
+              raw = bin_path.read_bytes()
+
+              # Build deterministic-friendly ZIP preserving +x mode on Unix binaries.
+              with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                  info = zipfile.ZipInfo(bin_name, date_time=(2026, 1, 1, 0, 0, 0))
+                  info.create_system = 3 if is_unix else 0
+                  info.external_attr = (0o100755 if is_unix else 0o100644) << 16
+                  zf.writestr(info, raw)
+
+              archive = zip_path.read_bytes()
+              digest = hashlib.sha256(archive).hexdigest()
+              size = len(archive)
+              url = f"https://github.com/{repo}/releases/download/{tag}/{zip_name}"
+
+              binaries[winc_target] = {
+                  "url": url,
+                  "sha256": digest,
+                  "size": size,
+              }
+              checksums.append(f"{digest}  {zip_name}")
+              print(f"  -> {zip_name} ({size} bytes, sha256={digest[:12]}...)")
+
+          (dist / "checksums.txt").write_text("\n".join(checksums) + "\n", encoding="utf-8")
+          (dist / "binaries.json").write_text(json.dumps(binaries, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ASSETS=(dist/migu-"$TAG"-*.zip dist/checksums.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "迷谷 · MiGu $TAG" \
+              --generate-notes
+          fi
+
+      - name: Update plugin.json main.binaries on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B main origin/main
+
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          binaries = json.loads(Path("dist/binaries.json").read_text(encoding="utf-8"))
+
+          manifest_path = Path("plugin.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          manifest["version"] = version
+          manifest["permissions"] = [
+              "commands",
+              {"kind": "process", "command": "${plugin:dir}/.winc-bin/migu"},
+              {"kind": "process", "command": "${plugin:dir}/.winc-bin/migu.exe"},
+          ]
+          manifest["main"]["command"] = {
+              "windows": "${plugin:dir}/.winc-bin/migu.exe",
+              "default": "${plugin:dir}/.winc-bin/migu",
+          }
+          manifest["main"]["binaries"] = binaries
+
+          manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet -- plugin.json; then
+            echo "plugin.json already up to date"
+            exit 0
+          fi
+
+          git add plugin.json
+          git commit -m "chore: update main.binaries for $TAG [skip ci]"
+          git push origin main

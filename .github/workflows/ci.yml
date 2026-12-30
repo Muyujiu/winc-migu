@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Vet, Test & Validate Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test
+        run: go test -race -v ./...
+
+      - name: Validate plugin.json and locales
+        run: |
+          python3 - <<'PY'
+          import json, re
+          m = json.load(open("plugin.json", encoding="utf-8"))
+          zh = json.load(open("locales/zh-CN.json", encoding="utf-8"))
+          en = json.load(open("locales/en-US.json", encoding="utf-8"))
+          for req in ("id", "name", "version", "winc"):
+              assert req in m and m[req], f"missing required field: {req}"
+          keys = set(re.findall(r"%([a-zA-Z0-9._-]+)%", json.dumps(m, ensure_ascii=False)))
+          assert keys == set(zh.keys()), f"zh-CN locale mismatch: {keys ^ set(zh.keys())}"
+          assert keys == set(en.keys()), f"en-US locale mismatch: {keys ^ set(en.keys())}"
+          bins = m.get("main", {}).get("binaries", {})
+          for target, info in bins.items():
+              assert re.fullmatch(r"(macos|linux|windows)-(arm64|x64)", target), f"bad target: {target}"
+              assert info["url"].startswith("https://"), f"bad url: {info['url']}"
+              assert re.fullmatch(r"[0-9a-f]{64}", info["sha256"]), f"bad sha256: {info['sha256']}"
+              assert isinstance(info["size"], int) and info["size"] > 0, f"bad size: {info['size']}"
+          print("Manifest and locales OK")
+          PY

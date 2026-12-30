@@ -58,30 +58,44 @@
   - 清除全部重复项标记
 - **删除重复行（保留首次）**：支持选区或全文，整次修改为单个撤销单元。
 
-## 构建与交叉编译
+## 安装到 Winc
+
+### 方式一：通过 Git 地址安装（推荐，自动下载对应平台二进制）
+1. 打开 Winc → **设置 › 插件 › 添加插件**。
+2. 填入仓库地址：`https://github.com/Muyujiu/winc-migu`。
+3. 首个版本 Release 发布后，Winc 会自动根据 `plugin.json` 中的 `main.binaries` 下载本机平台对应的预编译 ZIP，校验字节数与 SHA-256，并解压到 `.winc-bin/` 目录。
+
+### 方式二：本地开发加载
+本地目录原地加载时 Winc 不会自动下载 `main.binaries`，请先编译到清单对应的路径：
 
 ```bash
-# 当前平台编译
+# 尚未发布 Release 前，plugin.json 指向 ./migu（Windows 为 ./migu.exe）
 go build -trimpath -ldflags="-s -w" -o migu .
 
-# 交叉编译其他平台
-GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o migu .
-GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o migu .
-GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o migu .
-GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o migu .
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o migu.exe .
-GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o migu.exe .
+# 首个 Release 写入 main.binaries 后，plugin.json 指向 ./.winc-bin/migu（Windows 为 ./.winc-bin/migu.exe）
+mkdir -p .winc-bin
+go build -trimpath -ldflags="-s -w" -o .winc-bin/migu .
 ```
 
-## 运行测试
+然后打开 Winc → **设置 › 插件 › 添加插件 › 加载开发插件**，选择本目录。
+
+## 自动构建与发布（GitHub Actions）
+
+- **CI**（`.github/workflows/ci.yml`）：每次推送或 PR 到 `main` 时运行 `go vet ./...`、`go test -race ./...` 及 `plugin.json` / 语言包校验。
+- **Release**（`.github/workflows/release.yml`）：推送 `v*` 标签（或在 Actions 页面手动触发 `Release` 工作流）后自动：
+  1. 运行测试并交叉编译 6 个平台（`macos-arm64`、`macos-x64`、`linux-arm64`、`linux-x64`、`windows-arm64`、`windows-x64`）；
+  2. 打包为保留 Unix `+x` 权限的 `.zip` 并生成 `checksums.txt`；
+  3. 创建/更新 GitHub Release 并上传全部附件；
+  4. 自动回写 `plugin.json` 的 `version`、`main.command`、`permissions` 与 `main.binaries`（含精确 `url`、`sha256`、`size`）到 `main` 分支。
+
+```bash
+# 发布新版本示例
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## 本地运行测试
 
 ```bash
 go test -v ./...
 ```
-
-## 安装到 Winc
-
-1. 确保目录中存在对应你系统的可执行文件（macOS/Linux 为 `migu`，Windows 为 `migu.exe`）。
-2. 打开 Winc → **设置 › 插件 › 添加插件 › 加载开发插件**，选择本目录 `winc-migu`。
-3. 启用插件并同意权限（仅申请 `commands` 与精确指向 `${plugin:dir}/migu` / `migu.exe` 的受限 `process` 权限）。
-4. 在编辑器内右键菜单，或点击标签栏下方工具栏的「编解码 / 提取 / 排序 / 标记重复」按钮即可使用。
