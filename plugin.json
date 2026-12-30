@@ -1,0 +1,141 @@
+{
+  "manifestVersion": 1,
+  "type": "code",
+  "id": "migu",
+  "name": "%plugin.name%",
+  "version": "0.1.0",
+  "winc": ">=0.4.0",
+  "license": "MIT",
+  "description": "%plugin.description%",
+  "categories": [
+    "tools"
+  ],
+  "permissions": [
+    "commands",
+    {
+      "kind": "process",
+      "command": "${plugin:dir}/migu"
+    },
+    {
+      "kind": "process",
+      "command": "${plugin:dir}/migu.exe"
+    }
+  ],
+  "main": {
+    "command": {
+      "windows": "${plugin:dir}/migu.exe",
+      "default": "${plugin:dir}/migu"
+    },
+    "documents": [
+      "*"
+    ]
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "extract-preview",
+        "title": "%page.extract.title%",
+        "where": "tab",
+        "icon": "winc:filter"
+      }
+    ],
+    "menus": [
+      {
+        "command": "main:migu.auto-decode",
+        "where": [
+          "selection",
+          "editor"
+        ],
+        "title": "%menu.autoDecode%",
+        "icon": "winc:code",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.codec-menu",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.codec%",
+        "icon": "winc:refresh",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.extract-menu",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.extract%",
+        "icon": "winc:filter",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.sort-menu",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.sort%",
+        "icon": "winc:list",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.mark-duplicates",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.markDuplicates%",
+        "icon": "winc:warning",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.clear-marks",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.clearMarks%",
+        "icon": "winc:clean",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.remove-duplicates",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.removeDuplicates%",
+        "icon": "winc:delete",
+        "position": "end"
+      }
+    ],
+    "buttons": [
+      {
+        "command": "main:migu.codec-menu",
+        "where": "toolbar",
+        "title": "%button.codec%",
+        "icon": "winc:code"
+      },
+      {
+        "command": "main:migu.extract-menu",
+        "where": "toolbar",
+        "title": "%button.extract%",
+        "icon": "winc:filter"
+      },
+      {
+        "command": "main:migu.sort-menu",
+        "where": "toolbar",
+        "title": "%button.sort%",
+        "icon": "winc:list"
+      },
+      {
+        "command": "main:migu.mark-duplicates",
+        "where": "toolbar",
+        "title": "%button.markDuplicates%",
+        "icon": "winc:warning"
+      }
+    ]
+  }
+}

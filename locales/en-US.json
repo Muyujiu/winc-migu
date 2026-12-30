@@ -1,0 +1,16 @@
+{
+  "plugin.name": "MiGu",
+  "plugin.description": "Light in four directions, never lost — single-binary Go code plugin for auto encode/decode, string extraction, 17 sort modes, and duplicate line marking/removal.",
+  "page.extract.title": "Extracted Results",
+  "menu.autoDecode": "MiGu: Auto Decode",
+  "menu.codec": "MiGu: Encode / Decode…",
+  "menu.extract": "MiGu: Extract Strings…",
+  "menu.sort": "MiGu: Sort…",
+  "menu.markDuplicates": "MiGu: Mark Duplicate Lines",
+  "menu.clearMarks": "MiGu: Clear Duplicate Marks",
+  "menu.removeDuplicates": "MiGu: Remove Duplicate Lines",
+  "button.codec": "Codec",
+  "button.extract": "Extract",
+  "button.sort": "Sort",
+  "button.markDuplicates": "Duplicates"
+}

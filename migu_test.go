@@ -1,0 +1,435 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestAutoDecodeAndCodecs(t *testing.T) {
+	// JWT
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	pay := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"123","name":"张三"}`))
+	jwt := hdr + "." + pay + ".sig123"
+	res, err := autoDecodeDetect(jwt)
+	if err != nil || res.Kind != "JWT" || !strings.Contains(res.Output, "张三") {
+		t.Fatalf("JWT auto decode failed: %+v %v", res, err)
+	}
+
+	// Unix timestamp
+	res, err = autoDecodeDetect("1700000000")
+	if err != nil || res.Kind != "Unix 时间戳" || !strings.Contains(res.Output, "2023-11-14") {
+		t.Fatalf("timestamp auto decode failed: %+v %v", res, err)
+	}
+
+	// Unicode (including surrogate pair emoji)
+	res, err = autoDecodeDetect(`\u4e2d\u6587\uD83D\uDE00`)
+	if err != nil || res.Kind != "Unicode 转义" || res.Output != "中文😀" {
+		t.Fatalf("unicode auto decode failed: %+v %v", res, err)
+	}
+	enc, err := encodeUnicode("中文😀")
+	if err != nil || strings.ToLower(enc) != `\u4e2d\u6587\ud83d\ude00` {
+		t.Fatalf("unicode encode failed: %q %v", enc, err)
+	}
+
+	// URL
+	res, err = autoDecodeDetect("https%3A%2F%2Fwinc.si%2F%E4%B8%AD%E6%96%87")
+	if err != nil || res.Kind != "URL 编码" || res.Output != "https://winc.si/中文" {
+		t.Fatalf("URL auto decode failed: %+v %v", res, err)
+	}
+
+	// HTML
+	res, err = autoDecodeDetect("&lt;div&gt;&amp;&quot;ok&quot;&lt;/div&gt;")
+	if err != nil || res.Kind != "HTML 实体" || res.Output != `<div>&"ok"</div>` {
+		t.Fatalf("HTML auto decode failed: %+v %v", res, err)
+	}
+
+	// Hex
+	res, err = autoDecodeDetect("0x68656c6c6f")
+	if err != nil || res.Kind != "Hex 十六进制" || res.Output != "hello" {
+		t.Fatalf("Hex auto decode failed: %+v %v", res, err)
+	}
+
+	// Base64 (without padding)
+	res, err = autoDecodeDetect("5L2g5aW9IFdpbmM")
+	if err != nil || res.Kind != "Base64" || res.Output != "你好 Winc" {
+		t.Fatalf("Base64 auto decode failed: %+v %v", res, err)
+	}
+
+	// ROT13 round-trip
+	if applyROT13(applyROT13("Hello, Winc!")) != "Hello, Winc!" {
+		t.Fatal("ROT13 round-trip failed")
+	}
+}
+
+func TestExtractors(t *testing.T) {
+	sample := `
+服务器: 192.168.1.10, 10.0.0.2, 无效 999.999.1.1, 版本 1.2.3.4.5, 重复 10.0.0.2
+IPv6: [2001:db8::1]:8080, fe80::1, C++ std::vector
+链接: https://winc.si/docs(v1)?a=1，还有 https://example.com/a(b)。
+域名: api.github.com, main.go, winc.si, mail@deeix.com
+手机: 13812345678, +86-13912345678, 长数字 123456789012345
+身份证: 11010519491231002X, 错误校验 110105194912310021
+订单: ORDER-1001, ORDER-2002, ORDER-1001
+`
+	if got := extractIPv4s(sample); !reflect.DeepEqual(got, []string{"192.168.1.10", "10.0.0.2"}) {
+		t.Fatalf("IPv4 mismatch: %v", got)
+	}
+	if got := extractIPv6s(sample); !reflect.DeepEqual(got, []string{"2001:db8::1", "fe80::1"}) {
+		t.Fatalf("IPv6 mismatch: %v", got)
+	}
+	if got := extractURIs(sample); !reflect.DeepEqual(got, []string{"https://winc.si/docs(v1)?a=1", "https://example.com/a(b)"}) {
+		t.Fatalf("URI mismatch: %v", got)
+	}
+	if got := extractEmails(sample); !reflect.DeepEqual(got, []string{"mail@deeix.com"}) {
+		t.Fatalf("Email mismatch: %v", got)
+	}
+	if got := extractDomains(sample); !reflect.DeepEqual(got, []string{"winc.si", "example.com", "api.github.com", "deeix.com"}) {
+		t.Fatalf("Domain mismatch: %v", got)
+	}
+	if got := extractCNPhones(sample); !reflect.DeepEqual(got, []string{"13812345678", "+86-13912345678"}) {
+		t.Fatalf("Phone mismatch: %v", got)
+	}
+	if got := extractCNIDCards(sample); !reflect.DeepEqual(got, []string{"11010519491231002X"}) {
+		t.Fatalf("IDCard mismatch: %v", got)
+	}
+	if got, err := extractByRegex(sample, `ORDER-\d+`); err != nil || !reflect.DeepEqual(got, []string{"ORDER-1001", "ORDER-2002"}) {
+		t.Fatalf("Custom regex mismatch: %v %v", got, err)
+	}
+}
+
+func TestSortModesAndDuplicates(t *testing.T) {
+	// Alpha
+	alpha := []string{"Banana", "apple", "Cherry", "Apple"}
+	if got := sortAlpha(alpha, false); !reflect.DeepEqual(got, []string{"Apple", "apple", "Banana", "Cherry"}) {
+		t.Fatalf("alpha asc: %v", got)
+	}
+	if got := sortAlpha(alpha, true); !reflect.DeepEqual(got, []string{"Cherry", "Banana", "apple", "Apple"}) {
+		t.Fatalf("alpha desc: %v", got)
+	}
+
+	// Numeric
+	num := []string{"x 100", "no-num", "x -2.5", "x 9", "x 10"}
+	if got := sortNumeric(num, false); !reflect.DeepEqual(got, []string{"x -2.5", "x 9", "x 10", "x 100", "no-num"}) {
+		t.Fatalf("num asc: %v", got)
+	}
+	if got := sortNumeric(num, true); !reflect.DeepEqual(got, []string{"x 100", "x 10", "x 9", "x -2.5", "no-num"}) {
+		t.Fatalf("num desc: %v", got)
+	}
+
+	// Length (Unicode runes)
+	lens := []string{"你好世界", "a", "中文", "abc"}
+	if got := sortLength(lens, false); !reflect.DeepEqual(got, []string{"a", "中文", "abc", "你好世界"}) {
+		t.Fatalf("len asc: %v", got)
+	}
+	if got := sortLength(lens, true); !reflect.DeepEqual(got, []string{"你好世界", "abc", "中文", "a"}) {
+		t.Fatalf("len desc: %v", got)
+	}
+
+	// Date & Time
+	dates := []string{
+		"2026-12-30 12:00:00",
+		"not-a-date",
+		"2025-01-05",
+		"2026/06/01 08:30:00",
+	}
+	if got := sortDate(dates, false); !reflect.DeepEqual(got, []string{"2025-01-05", "2026/06/01 08:30:00", "2026-12-30 12:00:00", "not-a-date"}) {
+		t.Fatalf("date asc: %v", got)
+	}
+	if got := sortDate(dates, true); !reflect.DeepEqual(got, []string{"2026-12-30 12:00:00", "2026/06/01 08:30:00", "2025-01-05", "not-a-date"}) {
+		t.Fatalf("date desc: %v", got)
+	}
+
+	// Frequency
+	freq := []string{"b", "a", "b", "c", "b", "a"}
+	if got := sortFrequency(freq, true); !reflect.DeepEqual(got, []string{"b", "b", "b", "a", "a", "c"}) {
+		t.Fatalf("freq desc: %v", got)
+	}
+	if got := sortFrequency(freq, false); !reflect.DeepEqual(got, []string{"c", "a", "a", "b", "b", "b"}) {
+		t.Fatalf("freq asc: %v", got)
+	}
+
+	// IPv4 / IPv6
+	v4 := []string{"192.168.1.10", "2001:db8::1", "10.0.0.2", "192.168.1.2"}
+	if got := sortIPv4(v4, false); !reflect.DeepEqual(got, []string{"10.0.0.2", "192.168.1.2", "192.168.1.10", "2001:db8::1"}) {
+		t.Fatalf("ipv4 asc: %v", got)
+	}
+	if got := sortIPv4(v4, true); !reflect.DeepEqual(got, []string{"192.168.1.10", "192.168.1.2", "10.0.0.2", "2001:db8::1"}) {
+		t.Fatalf("ipv4 desc: %v", got)
+	}
+	v6 := []string{"fe80::1", "10.0.0.1", "2001:db8::10", "::1", "[2001:db8::2]:443"}
+	if got := sortIPv6(v6, false); !reflect.DeepEqual(got, []string{"::1", "[2001:db8::2]:443", "2001:db8::10", "fe80::1", "10.0.0.1"}) {
+		t.Fatalf("ipv6 asc: %v", got)
+	}
+	if got := sortIPv6(v6, true); !reflect.DeepEqual(got, []string{"fe80::1", "2001:db8::10", "[2001:db8::2]:443", "::1", "10.0.0.1"}) {
+		t.Fatalf("ipv6 desc: %v", got)
+	}
+
+	// Dedupe & duplicate decorations
+	dupLines := []string{"a", "", "b", "a", "a", "b"}
+	cleaned, removed := dedupeLines(dupLines)
+	if removed != 3 || !reflect.DeepEqual(cleaned, []string{"a", "", "b"}) {
+		t.Fatalf("dedupe mismatch: %v %d", cleaned, removed)
+	}
+	items, firstMap, marked, groups, truncated := buildDuplicateDecorations(dupLines)
+	if marked != 5 || groups != 2 || truncated || len(items) != 5 || firstMap[5] != 1 {
+		t.Fatalf("decorations mismatch: marked=%d groups=%d trunc=%v items=%d firstMap=%v", marked, groups, truncated, len(items), firstMap)
+	}
+}
+
+func TestBinaryEndToEndJSONRPC(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	}()
+
+	client := NewRPC(stdout, stdin)
+	text := "192.168.1.10\n10.0.0.1\n192.168.1.10\n::1\n"
+
+	client.Notify("winc/initialize", map[string]any{"protocol": 1})
+	client.Notify("winc/documentOpened", map[string]any{"document": 1, "revision": 1, "text": text})
+
+	// 1. 标记重复行
+	client.Notify("winc/action", map[string]any{"action": "mark-duplicates"})
+	req, err := client.Read()
+	if err != nil || req.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor, got %+v (%v)", req, err)
+	}
+	replyJSON, _ := json.Marshal(editorState{
+		Document:   1,
+		Revision:   1,
+		Text:       text,
+		Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+	})
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(replyJSON)})
+	dec, err := client.Read()
+	if err != nil || dec.Method != "winc/setDecorations" {
+		t.Fatalf("expected winc/setDecorations, got %+v (%v)", dec, err)
+	}
+	note, err := client.Read()
+	if err != nil || note.Method != "winc/notify" {
+		t.Fatalf("expected winc/notify, got %+v (%v)", note, err)
+	}
+
+	// 2. 点击标注菜单 → jump-first
+	client.Notify("winc/decorationClicked", map[string]any{
+		"document": 1,
+		"revision": 1,
+		"line":     3,
+		"id":       "dup-3",
+		"item":     "jump-first",
+	})
+	selReq, err := client.Read()
+	if err != nil || selReq.Method != "winc/setSelection" {
+		t.Fatalf("expected winc/setSelection, got %+v (%v)", selReq, err)
+	}
+
+	// 3. 打开排序选择面板 → 选择 IPv4 升序
+	client.Notify("winc/action", map[string]any{"action": "sort-menu"})
+	pickReq, err := client.Read()
+	if err != nil || pickReq.Method != "winc/showPick" {
+		t.Fatalf("expected winc/showPick, got %+v (%v)", pickReq, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickReq.ID, "result": map[string]any{"index": 10}})
+	req, err = client.Read()
+	if err != nil || req.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor after sort pick, got %+v (%v)", req, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(replyJSON)})
+	editReq, err := client.Read()
+	if err != nil || editReq.Method != "winc/applyEdit" {
+		t.Fatalf("expected winc/applyEdit, got %+v (%v)", editReq, err)
+	}
+	var editParams struct {
+		Edits []textEdit `json:"edits"`
+	}
+	_ = json.Unmarshal(editReq.Params, &editParams)
+	expected := "10.0.0.1\n192.168.1.10\n192.168.1.10\n::1"
+	if len(editParams.Edits) != 1 || editParams.Edits[0].Text != expected {
+		t.Fatalf("unexpected edit: %+v", editParams.Edits)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
+	note, err = client.Read()
+	if err != nil || note.Method != "winc/notify" {
+		t.Fatalf("expected notify after sort, got %+v (%v)", note, err)
+	}
+
+	// 4. 清除标记
+	client.Notify("winc/action", map[string]any{"action": "clear-marks"})
+	req, err = client.Read()
+	if err != nil || req.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor for clear-marks, got %+v (%v)", req, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(replyJSON)})
+	dec, err = client.Read()
+	if err != nil || dec.Method != "winc/setDecorations" {
+		t.Fatalf("expected empty decorations, got %+v (%v)", dec, err)
+	}
+	if !strings.Contains(string(dec.Params), `"items":[]`) {
+		t.Fatalf("expected empty items array (not null), got %s", string(dec.Params))
+	}
+	note, err = client.Read()
+	if err != nil || note.Method != "winc/notify" {
+		t.Fatalf("expected notify after clear-marks, got %+v (%v)", note, err)
+	}
+
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+	_ = fmt.Sprintf("ok")
+}
+
+func TestExtractPreviewTabAndPopup(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	}()
+
+	client := NewRPC(stdout, stdin)
+	text := "节点A 192.168.1.10\n节点B 10.0.0.2\n节点C 192.168.1.10\n"
+	replyJSON, _ := json.Marshal(editorState{
+		Document:   2,
+		Revision:   3,
+		Name:       "nodes.log",
+		ReadOnly:   false,
+		Text:       text,
+		Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+	})
+
+	client.Notify("winc/initialize", map[string]any{"protocol": 1})
+	client.Notify("winc/documentOpened", map[string]any{"document": 2, "revision": 3, "text": text})
+
+	// 1) 提取 IPv4 → 选择「在新标签中预览（不覆盖原文）」
+	client.Notify("winc/action", map[string]any{"action": "extract-menu"})
+	pickExtractor, err := client.Read()
+	if err != nil || pickExtractor.Method != "winc/showPick" {
+		t.Fatalf("expected extractor showPick, got %+v (%v)", pickExtractor, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickExtractor.ID, "result": map[string]any{"index": 0}})
+
+	getEd, err := client.Read()
+	if err != nil || getEd.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor, got %+v (%v)", getEd, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+
+	pickMode, err := client.Read()
+	if err != nil || pickMode.Method != "winc/showPick" {
+		t.Fatalf("expected output-mode showPick, got %+v (%v)", pickMode, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickMode.ID, "result": map[string]any{"index": 0}})
+
+	showPage, err := client.Read()
+	if err != nil || showPage.Method != "winc/showPage" {
+		t.Fatalf("expected winc/showPage, got %+v (%v)", showPage, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": showPage.ID, "result": map[string]any{"shown": true}})
+
+	note, err := client.Read()
+	if err != nil || note.Method != "winc/notify" {
+		t.Fatalf("expected notify after showPage, got %+v (%v)", note, err)
+	}
+
+	// Winc 发送 pageOpened → 插件渲染预览页
+	client.Notify("winc/pageOpened", map[string]any{"page": "extract-preview", "tab": 99})
+	renderMsg, err := client.Read()
+	if err != nil || renderMsg.Method != "winc/render" {
+		t.Fatalf("expected winc/render, got %+v (%v)", renderMsg, err)
+	}
+	renderStr := string(renderMsg.Params)
+	if !strings.Contains(renderStr, "192.168.1.10\\n10.0.0.2") || !strings.Contains(renderStr, "nodes.log") {
+		t.Fatalf("unexpected render payload: %s", renderStr)
+	}
+
+	// 在预览页点击「用此结果替换原文」按钮
+	client.Notify("winc/click", map[string]any{"page": "extract-preview", "tab": 99, "id": "apply-to-source"})
+	editReq, err := client.Read()
+	if err != nil || editReq.Method != "winc/applyEdit" {
+		t.Fatalf("expected winc/applyEdit from apply-to-source button, got %+v (%v)", editReq, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
+	note, err = client.Read()
+	if err != nil || note.Method != "winc/notify" {
+		t.Fatalf("expected notify after apply-to-source, got %+v (%v)", note, err)
+	}
+
+	// 2) 提取 IPv4 → 选择「在弹窗列表中预览（不覆盖原文）」并定位第 2 项
+	client.Notify("winc/action", map[string]any{"action": "extract-menu"})
+	pickExtractor, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickExtractor.ID, "result": map[string]any{"index": 0}})
+	getEd, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+	pickMode, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickMode.ID, "result": map[string]any{"index": 1}})
+
+	popupList, err := client.Read()
+	if err != nil || popupList.Method != "winc/showPick" {
+		t.Fatalf("expected popup list showPick, got %+v (%v)", popupList, err)
+	}
+	if !strings.Contains(string(popupList.Params), "10.0.0.2") {
+		t.Fatalf("expected 10.0.0.2 in popup preview list: %s", string(popupList.Params))
+	}
+	// 选择第 2 条（10.0.0.2），应在原文第 2 行高亮定位，而不修改文本
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": popupList.ID, "result": map[string]any{"index": 1}})
+	selReq, err := client.Read()
+	if err != nil || selReq.Method != "winc/setSelection" {
+		t.Fatalf("expected winc/setSelection, got %+v (%v)", selReq, err)
+	}
+	var selParams struct {
+		Selections []selectionRange `json:"selections"`
+	}
+	_ = json.Unmarshal(selReq.Params, &selParams)
+	if len(selParams.Selections) != 1 || selParams.Selections[0].Start.Line != 2 {
+		t.Fatalf("expected jump to line 2, got %+v", selParams.Selections)
+	}
+
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}

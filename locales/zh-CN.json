@@ -1,0 +1,16 @@
+{
+  "plugin.name": "迷谷",
+  "plugin.description": "其花四照，佩之不迷 —— Go 单文件二进制代码插件：自动编解码、信息提取、17 种排序、删除与标记重复行（含行内点击菜单）。",
+  "page.extract.title": "提取结果",
+  "menu.autoDecode": "迷谷：自动解码",
+  "menu.codec": "迷谷：编码 / 解码…",
+  "menu.extract": "迷谷：提取字符串…",
+  "menu.sort": "迷谷：排序…",
+  "menu.markDuplicates": "迷谷：标记重复行",
+  "menu.clearMarks": "迷谷：清除重复项标记",
+  "menu.removeDuplicates": "迷谷：删除重复行（保留首次）",
+  "button.codec": "编解码",
+  "button.extract": "提取",
+  "button.sort": "排序",
+  "button.markDuplicates": "标记重复"
+}
