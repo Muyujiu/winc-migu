@@ -14,21 +14,53 @@
     "commands",
     {
       "kind": "process",
-      "command": "${plugin:dir}/migu"
+      "command": "${plugin:dir}/.winc-bin/migu"
     },
     {
       "kind": "process",
-      "command": "${plugin:dir}/migu.exe"
+      "command": "${plugin:dir}/.winc-bin/migu.exe"
     }
   ],
   "main": {
     "command": {
-      "windows": "${plugin:dir}/migu.exe",
-      "default": "${plugin:dir}/migu"
+      "windows": "${plugin:dir}/.winc-bin/migu.exe",
+      "default": "${plugin:dir}/.winc-bin/migu"
     },
     "documents": [
       "*"
-    ]
+    ],
+    "binaries": {
+      "macos-arm64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-macos-arm64.zip",
+        "sha256": "db405217fc1dc12b0bd696e40f22c46e6a9b867cfe26f997adc72a039f4d8afa",
+        "size": 2817948
+      },
+      "macos-x64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-macos-x64.zip",
+        "sha256": "b3adb4414846f4bebd7728418ba8b927b7a3a1286f4abef44c9b579824254c24",
+        "size": 2943194
+      },
+      "linux-arm64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-linux-arm64.zip",
+        "sha256": "679439224349dcaea9106f115d4ad4d0e7a64fecfb2577f8ccb89884fcda9252",
+        "size": 2752802
+      },
+      "linux-x64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-linux-x64.zip",
+        "sha256": "994b361568191a1e21b7e25054f0720a20559361a447ea2402f4499a515f0929",
+        "size": 2851106
+      },
+      "windows-arm64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-windows-arm64.zip",
+        "sha256": "0f713f53a00ca96a581251668974dcad3a9068e432589f74be5971794a090e0b",
+        "size": 2780786
+      },
+      "windows-x64": {
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.0/migu-v0.1.0-windows-x64.zip",
+        "sha256": "87f9b82119b4fe5c8a2f0eab0149383e0e688cce52f8f9941a2f613aede783a8",
+        "size": 2987634
+      }
+    }
   },
   "contributes": {
     "pages": [
