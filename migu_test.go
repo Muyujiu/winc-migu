@@ -206,7 +206,9 @@ func TestBinaryEndToEndJSONRPC(t *testing.T) {
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
 	}()
 
 	client := NewRPC(stdout, stdin)
@@ -299,6 +301,10 @@ func TestBinaryEndToEndJSONRPC(t *testing.T) {
 		t.Fatalf("expected notify after clear-marks, got %+v (%v)", note, err)
 	}
 
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+	}
 	if stderr.Len() != 0 {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
@@ -328,7 +334,9 @@ func TestExtractPreviewTabAndPopup(t *testing.T) {
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
 	}()
 
 	client := NewRPC(stdout, stdin)
@@ -429,6 +437,10 @@ func TestExtractPreviewTabAndPopup(t *testing.T) {
 		t.Fatalf("expected jump to line 2, got %+v", selParams.Selections)
 	}
 
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+	}
 	if stderr.Len() != 0 {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
