@@ -341,10 +341,12 @@ type extractPreview struct {
 }
 
 type Plugin struct {
-	rpc         *RPC
-	docs        map[int64]*docState
-	previewTab  int64
-	lastExtract *extractPreview
+	rpc               *RPC
+	docs              map[int64]*docState
+	previewTab        int64
+	lastExtract       *extractPreview
+	hasRequestsCap    bool
+	supportedRequests map[string]bool
 }
 
 func NewPlugin(rpc *RPC) *Plugin {
@@ -419,6 +421,7 @@ func (p *Plugin) Handle(msg rpcMessage) {
 	}
 	switch msg.Method {
 	case "winc/initialize":
+		p.onInitialize(msg.Params)
 		return
 	case "winc/documentOpened":
 		p.onOpened(msg.Params)
@@ -437,6 +440,38 @@ func (p *Plugin) Handle(msg rpcMessage) {
 	case "winc/decorationClicked":
 		p.onDecorationClicked(msg.Params)
 	}
+}
+
+func (p *Plugin) onInitialize(raw json.RawMessage) {
+	var params struct {
+		Capabilities struct {
+			Requests []string `json:"requests"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return
+	}
+	if params.Capabilities.Requests != nil {
+		p.hasRequestsCap = true
+		p.supportedRequests = make(map[string]bool, len(params.Capabilities.Requests))
+		for _, method := range params.Capabilities.Requests {
+			p.supportedRequests[method] = true
+		}
+	}
+}
+
+func (p *Plugin) supportsRequest(method string) bool {
+	if !p.hasRequestsCap {
+		return true
+	}
+	return p.supportedRequests[method]
+}
+
+func isMethodNotFound(err *rpcError) bool {
+	if err == nil {
+		return false
+	}
+	return err.Code == -32601 || strings.Contains(strings.ToLower(err.Message), "method not found")
 }
 
 func (p *Plugin) onPageOpened(raw json.RawMessage) {
@@ -899,6 +934,38 @@ func findMatchRange(target string, baseStart position, needle string) (position,
 	return sPos, ePos, true
 }
 
+const maxDiffTextBytes = 16 << 20
+
+func (p *Plugin) previewInDiffTab(label string, matches []string, output string, fallbackPopup func()) {
+	if len(output) > maxDiffTextBytes {
+		p.notifyUser("提取结果超过 16 MiB，无法在对比标签中完整打开，已切换为弹窗列表预览", false)
+		fallbackPopup()
+		return
+	}
+	if !p.supportsRequest("winc/showDiff") {
+		p.notifyUser("当前 Winc 版本不支持新标签预览，已切换为弹窗列表预览（未修改原文）", false)
+		fallbackPopup()
+		return
+	}
+	p.rpc.Request("winc/showDiff", map[string]any{
+		"title": fmt.Sprintf("迷谷 · 提取结果 · %s", label),
+		"id":    "migu-extract-preview",
+		"left":  map[string]any{"title": "提取结果（原文未改动）", "text": ""},
+		"right": map[string]any{"title": fmt.Sprintf("共 %d 条（已去重）", len(matches)), "text": output},
+	}, func(reply rpcMessage) {
+		if reply.Error != nil {
+			if isMethodNotFound(reply.Error) {
+				p.notifyUser("当前 Winc 版本不支持新标签预览，已切换为弹窗列表预览（未修改原文）", false)
+				fallbackPopup()
+				return
+			}
+			p.notifyUser(reply.Error.Message, true)
+			return
+		}
+		p.notifyUser(fmt.Sprintf("已在对比标签预览 %d 条 %s（未修改原文；当前 Winc 版本暂不支持独立插件页）", len(matches), label), false)
+	})
+}
+
 func (p *Plugin) presentExtractResult(
 	ed editorState,
 	label string,
@@ -920,10 +987,50 @@ func (p *Plugin) presentExtractResult(
 		output:      output,
 	}
 
+	popupPreview := func() {
+		limit := len(matches)
+		truncated := false
+		if limit > 1000 {
+			limit = 1000
+			truncated = true
+		}
+		items := make([]map[string]string, limit)
+		for i := 0; i < limit; i++ {
+			m := matches[i]
+			if r := []rune(m); len(r) > 190 {
+				m = string(r[:190]) + "…"
+			}
+			items[i] = map[string]string{
+				"label":  m,
+				"detail": fmt.Sprintf("第 %d / %d 条 · 点击可在原文中定位", i+1, len(matches)),
+			}
+		}
+		title := fmt.Sprintf("提取结果预览 · %s（%d 条）", label, len(matches))
+		if truncated {
+			title = fmt.Sprintf("提取结果预览 · %s（显示前 1000 / %d 条）", label, len(matches))
+		}
+		p.showPick(title, "输入关键词筛选，回车定位到原文", items, func(pickIdx int) {
+			sPos, ePos, ok := findMatchRange(target, start, matches[pickIdx])
+			if !ok {
+				p.notifyUser(matches[pickIdx], false)
+				return
+			}
+			p.rpc.Request("winc/setSelection", map[string]any{
+				"document": ed.Document,
+				"revision": ed.Revision,
+				"selections": []selectionRange{{
+					Start:    sPos,
+					End:      ePos,
+					Reversed: false,
+				}},
+			}, nil)
+		})
+	}
+
 	choices := []map[string]string{
 		{
 			"label":  "在新标签中预览（不覆盖原文）",
-			"detail": fmt.Sprintf("打开「提取结果」标签，共 %d 条（可自由复制，也支持一键写回原文）", len(matches)),
+			"detail": fmt.Sprintf("打开「提取结果」标签，共 %d 条（可自由复制；旧版 Winc 自动用对比标签预览）", len(matches)),
 		},
 		{
 			"label":  "在弹窗列表中预览（不覆盖原文）",
@@ -942,11 +1049,19 @@ func (p *Plugin) presentExtractResult(
 		func(idx int) {
 			switch idx {
 			case 0:
+				if !p.supportsRequest("winc/showPage") {
+					p.previewInDiffTab(label, matches, output, popupPreview)
+					return
+				}
 				p.rpc.Request("winc/showPage", map[string]any{
 					"page":  "extract-preview",
 					"focus": true,
 				}, func(reply rpcMessage) {
 					if reply.Error != nil {
+						if isMethodNotFound(reply.Error) {
+							p.previewInDiffTab(label, matches, output, popupPreview)
+							return
+						}
 						p.notifyUser(reply.Error.Message, true)
 						return
 					}
@@ -956,43 +1071,7 @@ func (p *Plugin) presentExtractResult(
 					p.notifyUser(fmt.Sprintf("已在新标签预览 %d 条 %s（未修改原文）", len(matches), label), false)
 				})
 			case 1:
-				limit := len(matches)
-				truncated := false
-				if limit > 1000 {
-					limit = 1000
-					truncated = true
-				}
-				items := make([]map[string]string, limit)
-				for i := 0; i < limit; i++ {
-					m := matches[i]
-					if r := []rune(m); len(r) > 190 {
-						m = string(r[:190]) + "…"
-					}
-					items[i] = map[string]string{
-						"label":  m,
-						"detail": fmt.Sprintf("第 %d / %d 条 · 点击可在原文中定位", i+1, len(matches)),
-					}
-				}
-				title := fmt.Sprintf("提取结果预览 · %s（%d 条）", label, len(matches))
-				if truncated {
-					title = fmt.Sprintf("提取结果预览 · %s（显示前 1000 / %d 条）", label, len(matches))
-				}
-				p.showPick(title, "输入关键词筛选，回车定位到原文", items, func(pickIdx int) {
-					sPos, ePos, ok := findMatchRange(target, start, matches[pickIdx])
-					if !ok {
-						p.notifyUser(matches[pickIdx], false)
-						return
-					}
-					p.rpc.Request("winc/setSelection", map[string]any{
-						"document": ed.Document,
-						"revision": ed.Revision,
-						"selections": []selectionRange{{
-							Start:    sPos,
-							End:      ePos,
-							Reversed: false,
-						}},
-					}, nil)
-				})
+				popupPreview()
 			case 2:
 				if ed.ReadOnly {
 					p.notifyUser("文档为只读，无法替换原文（可改选新标签或弹窗预览）", true)

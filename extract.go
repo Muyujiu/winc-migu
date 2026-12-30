@@ -5,6 +5,9 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/dlclark/regexp2"
 )
 
 type extractorOption struct {
@@ -30,14 +33,27 @@ var commonTLDs = map[string]bool{
 	"com": true, "cn": true, "net": true, "org": true, "io": true, "dev": true,
 	"app": true, "ai": true, "si": true, "me": true, "co": true, "cc": true,
 	"tv": true, "info": true, "biz": true, "xyz": true, "top": true, "vip": true,
-	"site": true, "online": true, "store": true, "tech": true, "cloud": true,
-	"pro": true, "edu": true, "gov": true, "mil": true, "int": true, "uk": true,
-	"us": true, "jp": true, "kr": true, "de": true, "fr": true, "ru": true,
+	"site": true, "online": true, "store": true, "shop": true, "tech": true, "cloud": true,
+	"pro": true, "fun": true, "club": true, "win": true, "icu": true, "work": true,
+	"live": true, "link": true, "click": true, "space": true, "ws": true, "bz": true,
+	"edu": true, "gov": true, "mil": true, "int": true, "uk": true, "us": true,
+	"jp": true, "kr": true, "de": true, "fr": true, "ru": true, "su": true,
 	"au": true, "ca": true, "sg": true, "hk": true, "tw": true, "in": true,
-	"nl": true, "se": true, "no": true, "fi": true, "ch": true, "es": true,
-	"it": true, "br": true, "mx": true, "pl": true, "cz": true, "eu": true,
+	"nl": true, "se": true, "no": true, "fi": true, "dk": true, "ch": true,
+	"es": true, "it": true, "pt": true, "br": true, "mx": true, "pl": true,
+	"cz": true, "ro": true, "hu": true, "ua": true, "gr": true, "at": true,
+	"be": true, "ie": true, "id": true, "th": true, "vn": true, "eu": true,
 	"asia": true, "gg": true, "im": true, "ly": true, "to": true, "la": true,
+	"pw": true, "tk": true, "ml": true, "ga": true, "cf": true, "gq": true,
+	"ds": true, "fd": true, "is": true, "mu": true, "mobi": true, "name": true,
+	"onion": true, "rocks": true, "center": true,
 	"local": true, "internal": true, "lan": true, "arpa": true,
+}
+
+// ignoredDomains 过滤容易被误判为域名的技术框架名称。
+var ignoredDomains = map[string]bool{
+	"asp.net": true,
+	"vb.net":  true,
 }
 
 func extractorOptions() []extractorOption {
@@ -182,6 +198,9 @@ func extractDomains(text string) []string {
 			continue
 		}
 		tok := strings.ToLower(text[s:e])
+		if ignoredDomains[tok] {
+			continue
+		}
 		if _, err := netip.ParseAddr(tok); err == nil {
 			continue
 		}
@@ -190,7 +209,7 @@ func extractDomains(text string) []string {
 			continue
 		}
 		tld := parts[len(parts)-1]
-		if !commonTLDs[tld] && !strings.HasPrefix(tld, "xn--") {
+		if !commonTLDs[tld] && !strings.HasPrefix(tld, "xn--") && tok != "interact.sh" && !strings.HasSuffix(tok, ".interact.sh") {
 			continue
 		}
 		out = append(out, tok)
@@ -265,11 +284,25 @@ func extractCNIDCards(text string) []string {
 	return dedupePreserveOrder(out)
 }
 
+const regexMatchTimeout = 3 * time.Second
+
 func extractByRegex(text, pattern string) ([]string, error) {
-	re, err := regexp.Compile(pattern)
+	if re, err := regexp.Compile(pattern); err == nil {
+		return dedupePreserveOrder(re.FindAllString(text, -1)), nil
+	}
+	re2, err := regexp2.Compile(pattern, regexp2.None)
 	if err != nil {
 		return nil, fmt.Errorf("正则表达式无效：%w", err)
 	}
-	matches := re.FindAllString(text, -1)
+	re2.MatchTimeout = regexMatchTimeout
+	var matches []string
+	m, err := re2.FindStringMatch(text)
+	for err == nil && m != nil {
+		matches = append(matches, m.String())
+		m, err = re2.FindNextMatch(m)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("正则匹配失败（可能存在回溯超时）：%w", err)
+	}
 	return dedupePreserveOrder(matches), nil
 }

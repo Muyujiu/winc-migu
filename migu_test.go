@@ -445,3 +445,151 @@ func TestExtractPreviewTabAndPopup(t *testing.T) {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
+
+func TestPerlRegexAndDomainRules(t *testing.T) {
+	userPattern := `(?i)(?:\b(?!ASP\.NET\b|VB\.NET\b)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|biz|top|xyz|ru|cn|info|io|me|pro|fun|online|site|club|us|pl|in|fr|de|cc|pw|tk|ml|ga|cf|gq|su|to|tv|co|uk|jp|kr|hk|tw|edu|gov|vip|win|icu|work|live|dev|app|link|click|space|tech|store|shop|cloud|ws|la|bz|nl|it|es|br|au|ca|se|no|fi|dk|cz|ro|hu|ua|id|th|vn|sg|ai|gg|ds|fd|im|is|mu|be|ie|pt|gr|at|ch|mobi|name|asia|onion|rocks|center)\b|\binteract\.sh\b)`
+	sample := "ASP.NET VB.NET asp.net sub.example.com interact.sh evil.onion foo.rocks a.center bar.xyz baz.ru run.sh main.go sub.example.com"
+
+	got, err := extractByRegex(sample, userPattern)
+	if err != nil {
+		t.Fatalf("Perl regex failed: %v", err)
+	}
+	wantRegex := []string{"sub.example.com", "interact.sh", "evil.onion", "foo.rocks", "a.center", "bar.xyz", "baz.ru"}
+	if !reflect.DeepEqual(got, wantRegex) {
+		t.Fatalf("Perl regex mismatch: got=%v want=%v", got, wantRegex)
+	}
+
+	gotDomains := extractDomains(sample)
+	if !reflect.DeepEqual(gotDomains, wantRegex) {
+		t.Fatalf("extractDomains mismatch: got=%v want=%v", gotDomains, wantRegex)
+	}
+
+	if gotOOB := extractDomains("abc123.interact.sh deploy.sh"); !reflect.DeepEqual(gotOOB, []string{"abc123.interact.sh"}) {
+		t.Fatalf("interact.sh subdomain mismatch: %v", gotOOB)
+	}
+
+	if _, err := extractByRegex("abc", `[unclosed`); err == nil {
+		t.Fatal("expected error for invalid regex")
+	}
+}
+
+func TestExtractPreviewFallbackToShowDiff(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	runCase := func(t *testing.T, advertiseCaps bool, expectShowPage bool) {
+		t.Helper()
+		cmd := exec.Command(bin)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = stdin.Close()
+			if cmd.ProcessState == nil {
+				_ = cmd.Wait()
+			}
+		}()
+
+		client := NewRPC(stdout, stdin)
+		text := "ASP.NET api.example.com interact.sh evil.onion run.sh\n"
+		replyJSON, _ := json.Marshal(editorState{
+			Document:   5,
+			Revision:   1,
+			Name:       "domains.txt",
+			ReadOnly:   false,
+			Text:       text,
+			Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+		})
+
+		initParams := map[string]any{"protocol": 1}
+		if advertiseCaps {
+			initParams["capabilities"] = map[string]any{
+				"requests": []string{"winc/getEditor", "winc/showPick", "winc/showDiff", "winc/applyEdit", "winc/setSelection"},
+			}
+		}
+		client.Notify("winc/initialize", initParams)
+		client.Notify("winc/documentOpened", map[string]any{"document": 5, "revision": 1, "text": text})
+
+		// 提取域名 (index 3 in extractorOptions)
+		client.Notify("winc/action", map[string]any{"action": "extract-menu"})
+		pickExtractor, err := client.Read()
+		if err != nil || pickExtractor.Method != "winc/showPick" {
+			t.Fatalf("expected extractor showPick, got %+v (%v)", pickExtractor, err)
+		}
+		_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickExtractor.ID, "result": map[string]any{"index": 3}})
+
+		getEd, err := client.Read()
+		if err != nil || getEd.Method != "winc/getEditor" {
+			t.Fatalf("expected winc/getEditor, got %+v (%v)", getEd, err)
+		}
+		_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+
+		pickMode, err := client.Read()
+		if err != nil || pickMode.Method != "winc/showPick" {
+			t.Fatalf("expected output-mode showPick, got %+v (%v)", pickMode, err)
+		}
+		_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickMode.ID, "result": map[string]any{"index": 0}})
+
+		if expectShowPage {
+			showPage, err := client.Read()
+			if err != nil || showPage.Method != "winc/showPage" {
+				t.Fatalf("expected winc/showPage first when caps absent, got %+v (%v)", showPage, err)
+			}
+			_ = client.sendRaw(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      showPage.ID,
+				"error":   map[string]any{"code": -32601, "message": "Method not found"},
+			})
+		}
+
+		diffReq, err := client.Read()
+		if err != nil || diffReq.Method != "winc/showDiff" {
+			t.Fatalf("expected fallback winc/showDiff, got %+v (%v)", diffReq, err)
+		}
+		var diffParams struct {
+			ID    string `json:"id"`
+			Left  struct{ Text string `json:"text"` } `json:"left"`
+			Right struct{ Text string `json:"text"` } `json:"right"`
+		}
+		if err := json.Unmarshal(diffReq.Params, &diffParams); err != nil {
+			t.Fatalf("unmarshal showDiff params: %v", err)
+		}
+		if diffParams.Left.Text != "" || diffParams.Right.Text != "api.example.com\ninteract.sh\nevil.onion" {
+			t.Fatalf("unexpected showDiff payload: %+v", diffParams)
+		}
+		_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": diffReq.ID, "result": map[string]any{"shown": true}})
+
+		note, err := client.Read()
+		if err != nil || note.Method != "winc/notify" {
+			t.Fatalf("expected notify after showDiff, got %+v (%v)", note, err)
+		}
+
+		_ = stdin.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected stderr: %s", stderr.String())
+		}
+	}
+
+	t.Run("capability_omits_showPage", func(t *testing.T) {
+		runCase(t, true, false)
+	})
+	t.Run("showPage_returns_method_not_found", func(t *testing.T) {
+		runCase(t, false, true)
+	})
+}
