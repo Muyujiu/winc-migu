@@ -364,10 +364,9 @@ type decorationItem struct {
 type decoTier int
 
 const (
-	decoTierFull        decoTier = iota // 完整文本 + 图标 + Tooltip + 带图标菜单
-	decoTierCompactMenu                 // 精简文本 + 图标 + 短文案菜单（无 Tooltip / 菜单图标），保留点击菜单
-	decoTierCompactText                 // 精简文本 + 图标（无 Tooltip / ID / 菜单）
-	decoTierMinimal                     // 仅行号 + 最短文本
+	decoTierFull        decoTier = iota // 完整文本 + 图标 + Tooltip + 带图标原生菜单
+	decoTierCompactText                 // 精简文本 + 图标 + ID（无 inline menu/tooltip，点击弹 showPick 完整菜单）
+	decoTierMinimal                     // 行号 + ID + 最短文本（点击同样弹 showPick 完整菜单）
 )
 
 func buildDuplicateDecorations(lines []string) ([]decorationItem, map[int]int, int, int, bool) {
@@ -424,6 +423,7 @@ func buildDuplicateDecorationsWithTier(lines []string, tier decoTier) ([]decorat
 
 			var item decorationItem
 			item.Line = lineNo
+			item.ID = fmt.Sprintf("d%d", lineNo)
 			isFirst := idx == 0
 
 			switch tier {
@@ -448,27 +448,6 @@ func buildDuplicateDecorationsWithTier(lines []string, tier decoTier) ([]decorat
 						{ID: "remove-this-line", Title: "仅删除这一行", Icon: "winc:clean"},
 						{ID: "remove-others", Title: "删除全部重复行（仅保留首次）", Icon: "winc:delete"},
 						{ID: "clear-marks", Title: "清除全部重复项标记", Icon: "winc:check"},
-					}
-				}
-			case decoTierCompactMenu:
-				item.ID = fmt.Sprintf("d%d", lineNo)
-				item.Icon = "winc:warning"
-				if isFirst {
-					item.Text = fmt.Sprintf("重复×%d（首）", len(nums))
-					item.Tone = "info"
-					item.Menu = []decorationMenuItem{
-						{ID: "remove-others", Title: "删全部重复"},
-						{ID: "remove-this-line", Title: "删此行"},
-						{ID: "clear-marks", Title: "清标记"},
-					}
-				} else {
-					item.Text = fmt.Sprintf("重复×%d·#%d", len(nums), first)
-					item.Tone = "warning"
-					item.Menu = []decorationMenuItem{
-						{ID: "jump-first", Title: "跳至首行"},
-						{ID: "remove-this-line", Title: "删此行"},
-						{ID: "remove-others", Title: "删全部重复"},
-						{ID: "clear-marks", Title: "清标记"},
 					}
 				}
 			case decoTierCompactText:

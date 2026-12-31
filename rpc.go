@@ -414,7 +414,7 @@ func marshalDecorationsEnvelope(docID, revision int64, items []decorationItem) (
 
 // buildDecorationsWithinBudget 按丰富度从高到低尝试精简级别，确保最终 JSON-RPC 正文不超过 maxDecorationsBytes。
 func buildDecorationsWithinBudget(docID, revision int64, lines []string) ([]byte, decoTier, int, map[int]int, int, int, bool) {
-	tiers := []decoTier{decoTierFull, decoTierCompactMenu, decoTierCompactText, decoTierMinimal}
+	tiers := []decoTier{decoTierFull, decoTierCompactText, decoTierMinimal}
 	var lastItems []decorationItem
 	var lastFirst map[int]int
 	var lastMarked, lastGroups int
@@ -475,11 +475,9 @@ func (p *Plugin) refreshMarks(doc *docState, notifyResult bool) {
 	case groupCount == 0:
 		p.notifyUser("未发现重复行", false)
 	case truncated:
-		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，已按协议上限截断）", sentCount, markedCount, groupCount), false)
-	case tier == decoTierCompactMenu:
-		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；已启用精简菜单以适配 1 MiB 协议上限）", sentCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，已按协议上限截断；点击标注可弹菜单）", sentCount, markedCount, groupCount), false)
 	case tier >= decoTierCompactText:
-		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；数量较多，已省略行内菜单以适配 1 MiB 协议上限）", sentCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；点击行尾标注或图标可弹出完整操作菜单）", sentCount, groupCount), false)
 	default:
 		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组）", sentCount, groupCount), false)
 	}
@@ -891,20 +889,73 @@ func (p *Plugin) onDecorationClicked(raw json.RawMessage) {
 		Line     int     `json:"line"`
 		Item     *string `json:"item"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.Item == nil {
+	if err := json.Unmarshal(raw, &params); err != nil {
 		return
 	}
-	switch *params.Item {
+	if params.Item == nil || *params.Item == "" {
+		p.showDecorationActionMenu(params.Document, params.Line)
+		return
+	}
+	p.runDecorationAction(params.Document, params.Line, *params.Item)
+}
+
+func (p *Plugin) showDecorationActionMenu(docID int64, line int) {
+	doc, ok := p.docs[docID]
+	if !ok {
+		return
+	}
+	firstLine := doc.dupFirstLine[line]
+	type actionEntry struct {
+		id     string
+		label  string
+		detail string
+	}
+	var actions []actionEntry
+	if firstLine > 0 && firstLine != line {
+		actions = append(actions, actionEntry{
+			id:     "jump-first",
+			label:  fmt.Sprintf("跳转到首次出现（第 %d 行）", firstLine),
+			detail: "定位光标到该组重复行的第一次出现位置",
+		})
+	}
+	actions = append(actions,
+		actionEntry{
+			id:     "remove-this-line",
+			label:  fmt.Sprintf("仅删除这一行（第 %d 行）", line),
+			detail: "删除当前行（按 Ctrl/⌘+Z 可还原）",
+		},
+		actionEntry{
+			id:     "remove-others",
+			label:  "删除全部重复行（仅保留首次）",
+			detail: "按全文或当前选区去重（按 Ctrl/⌘+Z 可还原）",
+		},
+		actionEntry{
+			id:     "clear-marks",
+			label:  "清除全部重复项标记",
+			detail: "隐藏当前文档的重复行标注",
+		},
+	)
+	items := make([]map[string]string, len(actions))
+	for i, a := range actions {
+		items[i] = map[string]string{"label": a.label, "detail": a.detail}
+	}
+	p.showPick(fmt.Sprintf("迷谷：第 %d 行重复项操作", line), "选择要执行的操作", items, func(idx int) {
+		p.runDecorationAction(docID, line, actions[idx].id)
+	})
+}
+
+func (p *Plugin) runDecorationAction(docID int64, line int, action string) {
+	switch action {
 	case "clear-marks":
-		if doc, ok := p.docs[params.Document]; ok {
+		if doc, ok := p.docs[docID]; ok {
 			p.clearMarks(doc, true)
 		}
 	case "jump-first":
-		doc, ok := p.docs[params.Document]
+		doc, ok := p.docs[docID]
 		if !ok {
 			return
 		}
-		firstLine, exists := doc.dupFirstLine[params.Line]
+		firstLine, exists := doc.dupFirstLine[line]
 		if !exists {
 			return
 		}
@@ -913,23 +964,27 @@ func (p *Plugin) onDecorationClicked(raw json.RawMessage) {
 			"document":   doc.document,
 			"revision":   doc.revision,
 			"selections": []selectionRange{{Start: pos, End: pos, Reversed: false}},
-		}, nil)
+		}, func(reply rpcMessage) {
+			if reply.Error != nil {
+				p.notifyUser(fmt.Sprintf("无法跳转到第 %d 行：%s", firstLine, reply.Error.Message), true)
+			}
+		})
 	case "remove-others":
 		p.withActiveEditor(p.actionRemoveDuplicates)
 	case "remove-this-line":
 		p.withActiveEditor(func(ed editorState) {
-			if ed.Document != params.Document {
+			if ed.Document != docID {
 				return
 			}
 			if ed.ReadOnly {
 				p.notifyUser("文档为只读，无法删除", true)
 				return
 			}
-			edit, ok := deleteSingleLineEdit(ed.Text, params.Line)
+			edit, ok := deleteSingleLineEdit(ed.Text, line)
 			if !ok {
 				return
 			}
-			p.applyEdit(ed.Document, ed.Revision, []textEdit{edit}, fmt.Sprintf("已删除第 %d 行", params.Line))
+			p.applyEdit(ed.Document, ed.Revision, []textEdit{edit}, fmt.Sprintf("已删除第 %d 行", line))
 		})
 	}
 }

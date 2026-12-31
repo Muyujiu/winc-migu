@@ -668,7 +668,7 @@ func TestLargeDuplicateDecorationsStayUnder1MiB(t *testing.T) {
 		t.Fatalf("unexpected counts: marked=%d groups=%d", marked, groups)
 	}
 
-	// 验证自适应精简后保留全部 1849 条标记且带可点击菜单，且总大小 < 1 MiB
+	// 验证自适应精简后保留全部 1849 条标记且均带 id（保证可点击），且总大小 < 1 MiB
 	body, tier, sentCount, _, gotMarked, gotGroups, truncated := buildDecorationsWithinBudget(1, 1, lines)
 	t.Logf("1849 items selected tier=%d size=%d bytes sent=%d", tier, len(body), sentCount)
 	if len(body) > maxDecorationsBytes || len(body) >= 1<<20 {
@@ -677,14 +677,14 @@ func TestLargeDuplicateDecorationsStayUnder1MiB(t *testing.T) {
 	if sentCount != 1849 || gotMarked != 1849 || gotGroups != 131 || truncated {
 		t.Fatalf("expected all 1849 markers intact: sent=%d marked=%d groups=%d truncated=%v", sentCount, gotMarked, gotGroups, truncated)
 	}
-	if tier != decoTierCompactMenu {
-		t.Fatalf("expected decoTierCompactMenu to preserve click menu for 1849 items, got tier %d", tier)
+	if tier != decoTierCompactText {
+		t.Fatalf("expected decoTierCompactText for 1849 items, got tier %d", tier)
 	}
 	if strings.Contains(string(body), `"id":""`) {
 		t.Fatal("payload must not contain empty id")
 	}
 
-	// 压测 5000 与 10000 行重复：始终 <= maxDecorationsBytes 且无非法空 id / 缺失菜单 id
+	// 压测 5000 与 10000 行重复：始终 <= maxDecorationsBytes 且每项均有非空 id 可点击
 	for _, total := range []int{5000, 10000} {
 		big := make([]string, total)
 		for i := 0; i < total; i++ {
@@ -713,9 +713,91 @@ func TestLargeDuplicateDecorationsStayUnder1MiB(t *testing.T) {
 			if it.Text == "" {
 				t.Fatalf("empty text in item line %d", it.Line)
 			}
-			if len(it.Menu) > 0 && it.ID == "" {
-				t.Fatalf("menu present without id in item line %d", it.Line)
+			if it.ID == "" {
+				t.Fatalf("missing id in item line %d (would disable click)", it.Line)
 			}
 		}
+	}
+}
+
+func TestCompactDecorationClickOpensShowPick(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	}()
+
+	client := NewRPC(stdout, stdin)
+	text := "dup.example.com\nuniq.example.com\ndup.example.com\n"
+	replyJSON, _ := json.Marshal(editorState{
+		Document:   7,
+		Revision:   1,
+		Text:       text,
+		Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+	})
+
+	client.Notify("winc/initialize", map[string]any{"protocol": 1})
+	client.Notify("winc/documentOpened", map[string]any{"document": 7, "revision": 1, "text": text})
+	client.Notify("winc/action", map[string]any{"action": "mark-duplicates"})
+	req, _ := client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(replyJSON)})
+	_, _ = client.Read() // winc/setDecorations
+	_, _ = client.Read() // winc/notify
+
+	// 点击精简标注：Winc 发出不含 item 字段的 winc/decorationClicked
+	client.Notify("winc/decorationClicked", map[string]any{
+		"document": 7,
+		"revision": 1,
+		"line":     3,
+		"id":       "d3",
+	})
+	pickReq, err := client.Read()
+	if err != nil || pickReq.Method != "winc/showPick" {
+		t.Fatalf("expected winc/showPick menu for item-less click, got %+v (%v)", pickReq, err)
+	}
+	if !strings.Contains(string(pickReq.Params), "跳转到首次出现（第 1 行）") {
+		t.Fatalf("expected jump-first option in showPick: %s", string(pickReq.Params))
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickReq.ID, "result": map[string]any{"index": 0}})
+
+	selReq, err := client.Read()
+	if err != nil || selReq.Method != "winc/setSelection" {
+		t.Fatalf("expected winc/setSelection after picking jump-first, got %+v (%v)", selReq, err)
+	}
+	var selParams struct {
+		Selections []selectionRange `json:"selections"`
+	}
+	_ = json.Unmarshal(selReq.Params, &selParams)
+	if len(selParams.Selections) != 1 || selParams.Selections[0].Start.Line != 1 {
+		t.Fatalf("expected jump to line 1, got %+v", selParams.Selections)
+	}
+
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
