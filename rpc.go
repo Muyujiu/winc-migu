@@ -948,6 +948,24 @@ func (p *Plugin) onAction(raw json.RawMessage) {
 	switch params.Action {
 	case "auto-decode":
 		p.withActiveEditor(p.actionAutoDecode)
+	case "auto-format":
+		p.withActiveEditor(p.actionAutoFormat)
+	case "format-menu":
+		opts := formatOptions()
+		items := make([]map[string]string, len(opts))
+		for i, opt := range opts {
+			items[i] = map[string]string{"label": opt.Label, "detail": opt.Detail}
+		}
+		p.showPick("迷谷：格式化代码", "输入关键词筛选，如 json / xml / html / yaml / sql / go / css / 压缩", items, func(idx int) {
+			opt := opts[idx]
+			p.withActiveEditor(func(ed editorState) {
+				if opt.ID == "auto-format" {
+					p.actionAutoFormat(ed)
+					return
+				}
+				p.actionFormat(ed, opt)
+			})
+		})
 	case "codec-menu":
 		opts := codecOptions()
 		items := make([]map[string]string, len(opts))
@@ -1144,6 +1162,42 @@ func (p *Plugin) actionCodec(ed editorState, opt codecOption) {
 	}
 	if out == target {
 		p.notifyUser(fmt.Sprintf("「%s」结果与原文相同", opt.Label), false)
+		return
+	}
+	p.applyEdit(ed.Document, ed.Revision, []textEdit{{Start: start, End: end, Text: out}}, fmt.Sprintf("已完成：%s", opt.Label))
+}
+
+func (p *Plugin) actionAutoFormat(ed editorState) {
+	if ed.ReadOnly {
+		p.notifyUser("文档为只读，无法修改", true)
+		return
+	}
+	target, start, end, _ := selectionTextAndEdit(ed.Text, ed.Selections)
+	res, err := autoFormatDetect(target)
+	if err != nil {
+		p.notifyUser(err.Error(), true)
+		return
+	}
+	if res.Output == target {
+		p.notifyUser(fmt.Sprintf("内容已满足 %s 格式化结果，无需变动", res.Kind), false)
+		return
+	}
+	p.applyEdit(ed.Document, ed.Revision, []textEdit{{Start: start, End: end, Text: res.Output}}, fmt.Sprintf("已自动格式化（识别为 %s）", res.Kind))
+}
+
+func (p *Plugin) actionFormat(ed editorState, opt formatOption) {
+	if ed.ReadOnly {
+		p.notifyUser("文档为只读，无法修改", true)
+		return
+	}
+	target, start, end, _ := selectionTextAndEdit(ed.Text, ed.Selections)
+	out, err := opt.Fn(target)
+	if err != nil {
+		p.notifyUser(err.Error(), true)
+		return
+	}
+	if out == target {
+		p.notifyUser(fmt.Sprintf("「%s」结果与原文相同，无需变动", opt.Label), false)
 		return
 	}
 	p.applyEdit(ed.Document, ed.Revision, []textEdit{{Start: start, End: end, Text: out}}, fmt.Sprintf("已完成：%s", opt.Label))

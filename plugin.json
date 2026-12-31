@@ -137,6 +137,26 @@
         "position": "end"
       },
       {
+        "command": "main:migu.auto-format",
+        "where": [
+          "selection",
+          "editor"
+        ],
+        "title": "%menu.autoFormat%",
+        "icon": "winc:format",
+        "position": "end"
+      },
+      {
+        "command": "main:migu.format-menu",
+        "where": [
+          "editor",
+          "selection"
+        ],
+        "title": "%menu.format%",
+        "icon": "winc:format",
+        "position": "end"
+      },
+      {
         "command": "main:migu.remove-duplicates",
         "where": [
           "editor",
@@ -153,6 +173,18 @@
         "where": "toolbar",
         "title": "%button.codec%",
         "icon": "winc:code"
+      },
+      {
+        "command": "main:migu.auto-format",
+        "where": "toolbar",
+        "title": "%button.autoFormat%",
+        "icon": "winc:format"
+      },
+      {
+        "command": "main:migu.format-menu",
+        "where": "toolbar",
+        "title": "%button.format%",
+        "icon": "winc:list"
       },
       {
         "command": "main:migu.extract-menu",

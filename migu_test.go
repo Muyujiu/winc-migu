@@ -890,3 +890,232 @@ func TestOneMiBGuardsAndMinimalEdits(t *testing.T) {
 		t.Fatalf("expected autoMark pause note in notify, got last chunk length=%d", out.Len())
 	}
 }
+
+func TestFormatters(t *testing.T) {
+	// 1. JSON：保留原键顺序、大整数精度、中文/<>&不转义、2空格/Tab、按键名排序、压缩与错误处理
+	rawJSON := `{"z":1,"id":9007199254740993,"a":"<b>中文</b>&ok","empty":{},"arr":[]}`
+	got4, err := formatJSONIndent(rawJSON, "    ")
+	if err != nil {
+		t.Fatalf("JSON 4-space failed: %v", err)
+	}
+	want4 := "{\n    \"z\": 1,\n    \"id\": 9007199254740993,\n    \"a\": \"<b>中文</b>&ok\",\n    \"empty\": {},\n    \"arr\": []\n}"
+	if got4 != want4 {
+		t.Fatalf("JSON 4-space mismatch:\ngot:\n%s\nwant:\n%s", got4, want4)
+	}
+	if gotTab, err := formatJSONIndent(`{"k":1}`, "\t"); err != nil || gotTab != "{\n\t\"k\": 1\n}" {
+		t.Fatalf("JSON tab indent failed: %q %v", gotTab, err)
+	}
+	if gotSort, err := formatJSONSortKeys(`{"z":1,"a":2,"id":9007199254740993}`, "    "); err != nil ||
+		strings.Index(gotSort, `"a"`) > strings.Index(gotSort, `"id"`) ||
+		strings.Index(gotSort, `"id"`) > strings.Index(gotSort, `"z"`) ||
+		!strings.Contains(gotSort, "9007199254740993") {
+		t.Fatalf("JSON sort keys failed: %q %v", gotSort, err)
+	}
+	if gotMin, err := minifyJSON(got4); err != nil || gotMin != rawJSON {
+		t.Fatalf("JSON minify failed: %q %v", gotMin, err)
+	}
+	if _, err := formatJSONIndent(`{"a":1} trailing`, "    "); err == nil {
+		t.Fatal("expected error for trailing JSON garbage")
+	}
+
+	// 2. XML / SVG：声明、注释、CDATA、自闭合、单行短文本内联
+	rawXML := `<?xml version="1.0"?><root><name>MiGu</name><!-- note --><item id="1" b="2"/><raw><![CDATA[<a>1</a>]]></raw></root>`
+	gotXML, err := formatMarkup(rawXML, "    ", false)
+	if err != nil {
+		t.Fatalf("XML format failed: %v", err)
+	}
+	if !strings.Contains(gotXML, "    <name>MiGu</name>\n") || !strings.Contains(gotXML, `id="1" b="2"/>`) || !strings.Contains(gotXML, "<![CDATA[<a>1</a>]]>") {
+		t.Fatalf("unexpected XML output:\n%s", gotXML)
+	}
+	if gotMinXML, err := minifyMarkup(gotXML, false); err != nil || gotMinXML != rawXML {
+		t.Fatalf("XML minify mismatch:\ngot:  %q\nwant: %q (%v)", gotMinXML, rawXML, err)
+	}
+
+	// 3. HTML：void 标签不递增缩进，pre / script 原文保护
+	rawHTML := `<div><br><img src="a.png"><pre>  keep   space  </pre><script>if(a<b){x();}</script></div>`
+	gotHTML, err := formatMarkup(rawHTML, "    ", true)
+	if err != nil {
+		t.Fatalf("HTML format failed: %v", err)
+	}
+	if !strings.Contains(gotHTML, "    <br>\n    <img src=\"a.png\">\n    <pre>  keep   space  </pre>\n    <script>if(a<b){x();}</script>\n</div>") {
+		t.Fatalf("unexpected HTML output:\n%s", gotHTML)
+	}
+	if gotMinHTML, err := minifyMarkup(gotHTML, true); err != nil || !strings.Contains(gotMinHTML, "<pre>  keep   space  </pre>") {
+		t.Fatalf("HTML minify damaged <pre>: %q %v", gotMinHTML, err)
+	}
+
+	// 4. YAML：4 空格缩进、保留注释、键顺序与多文档
+	rawYAML := "# 顶层注释\nz: 1\nitems:\n  - name: a\n  - name: b\n---\nk: v\n"
+	gotYAML, err := formatYAML(rawYAML, 4)
+	if err != nil {
+		t.Fatalf("YAML format failed: %v", err)
+	}
+	if !strings.Contains(gotYAML, "# 顶层注释") || strings.Index(gotYAML, "z: 1") > strings.Index(gotYAML, "items:") || !strings.Contains(gotYAML, "---") {
+		t.Fatalf("unexpected YAML output:\n%s", gotYAML)
+	}
+	if _, err := formatYAML("a: [1, 2", 4); err == nil {
+		t.Fatal("expected error for invalid YAML")
+	}
+
+	// 5. SQL：关键字大写、子句换行、子查询缩进、保护字符串与注释
+	rawSQL := "select u.id, count(*) from users u left join orders o on u.id = o.user_id where u.status = 'select from' and u.age between 18 and 30 and u.id in (select user_id from vip) -- keep note\norder by u.id desc;"
+	gotSQL, err := formatSQL(rawSQL, "    ")
+	if err != nil {
+		t.Fatalf("SQL format failed: %v", err)
+	}
+	if !strings.Contains(gotSQL, "SELECT u.id, COUNT(*)") ||
+		!strings.Contains(gotSQL, "\nFROM users u") ||
+		!strings.Contains(gotSQL, "\nLEFT JOIN orders o") ||
+		!strings.Contains(gotSQL, "'select from'") ||
+		!strings.Contains(gotSQL, "BETWEEN 18 AND 30") ||
+		!strings.Contains(gotSQL, "    SELECT user_id") ||
+		!strings.Contains(gotSQL, "-- keep note\nORDER BY") {
+		t.Fatalf("unexpected SQL output:\n%s", gotSQL)
+	}
+	gotMinSQL, err := minifySQL("select a -- note\nfrom t where x = 'a  b'")
+	if err != nil || !strings.Contains(gotMinSQL, "-- note\nfrom t") || !strings.Contains(gotMinSQL, "'a  b'") {
+		t.Fatalf("SQL minify failed: %q %v", gotMinSQL, err)
+	}
+
+	// 6. Go：gofmt 格式化
+	gotGo, err := formatGo("package main\nfunc main(){x:=1+2;_=x}")
+	if err != nil || !strings.Contains(gotGo, "x := 1 + 2") {
+		t.Fatalf("Go format failed: %q %v", gotGo, err)
+	}
+	if _, err := formatGo("package main\nfunc broken( {"); err == nil {
+		t.Fatal("expected error for invalid Go code")
+	}
+
+	// 7. CSS：美化（保护 url(https://...) 与字符串）、压缩
+	rawCSS := `.btn{color:red;background:url(https://example.com/a.png);content:"a;b";}`
+	gotCSS, err := formatCSS(rawCSS, "    ")
+	if err != nil {
+		t.Fatalf("CSS format failed: %v", err)
+	}
+	if !strings.Contains(gotCSS, "    background: url(https://example.com/a.png);") || !strings.Contains(gotCSS, `    content: "a;b";`) {
+		t.Fatalf("unexpected CSS output:\n%s", gotCSS)
+	}
+	gotMinCSS, err := minifyCSS("/* c */ .a .b { color: red; margin: 0; }")
+	if err != nil || gotMinCSS != ".a .b{color:red;margin:0}" {
+		t.Fatalf("CSS minify mismatch: %q %v", gotMinCSS, err)
+	}
+
+	// 8. autoFormatDetect 识别顺序
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"json", `{"a":1}`, "JSON"},
+		{"html", `<div><br><span>hi</span></div>`, "HTML"},
+		{"xml", `<?xml version="1.0"?><cfg><k>v</k></cfg>`, "XML"},
+		{"go", "package p\nfunc f(){}", "Go"},
+		{"sql", "select * from t where id=1", "SQL"},
+		{"css", ".box{color:red;margin:0}", "CSS"},
+		{"yaml", "name: migu\nversion: 1\n", "YAML"},
+	}
+	for _, tc := range cases {
+		res, err := autoFormatDetect(tc.in)
+		if err != nil || res.Kind != tc.want {
+			t.Fatalf("autoFormatDetect(%s) got (%+v, %v), want %s", tc.name, res, err, tc.want)
+		}
+	}
+	if _, err := autoFormatDetect("just some plain text without format"); err == nil {
+		t.Fatal("expected error for unrecognized plain text")
+	}
+}
+
+func TestFormatMenuEndToEnd(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	}()
+
+	client := NewRPC(stdout, stdin)
+	rawJSON := `{"z":1,"a":2}`
+	replyJSON, _ := json.Marshal(editorState{
+		Document:   11,
+		Revision:   1,
+		Text:       rawJSON,
+		Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+	})
+
+	client.Notify("winc/initialize", map[string]any{"protocol": 1})
+	client.Notify("winc/documentOpened", map[string]any{"document": 11, "revision": 1, "text": rawJSON})
+
+	// 1. 一键自动格式化
+	client.Notify("winc/action", map[string]any{"action": "auto-format"})
+	getEd, err := client.Read()
+	if err != nil || getEd.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor for auto-format, got %+v (%v)", getEd, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+	editReq, err := client.Read()
+	if err != nil || editReq.Method != "winc/applyEdit" {
+		t.Fatalf("expected winc/applyEdit for auto-format, got %+v (%v)", editReq, err)
+	}
+	var editParams struct {
+		Edits []textEdit `json:"edits"`
+	}
+	_ = json.Unmarshal(editReq.Params, &editParams)
+	want := "{\n    \"z\": 1,\n    \"a\": 2\n}"
+	if len(editParams.Edits) != 1 || editParams.Edits[0].Text != want {
+		t.Fatalf("unexpected auto-format edit: %+v", editParams.Edits)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
+	note, err := client.Read()
+	if err != nil || note.Method != "winc/notify" || !strings.Contains(string(note.Params), "JSON") {
+		t.Fatalf("expected JSON notify after auto-format, got %+v (%v)", note, err)
+	}
+
+	// 2. 打开格式化菜单 → 选择 JSON 按键名排序（index 4）
+	client.Notify("winc/action", map[string]any{"action": "format-menu"})
+	pickReq, err := client.Read()
+	if err != nil || pickReq.Method != "winc/showPick" {
+		t.Fatalf("expected winc/showPick for format-menu, got %+v (%v)", pickReq, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickReq.ID, "result": map[string]any{"index": 4}})
+	getEd, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+	editReq, err = client.Read()
+	if err != nil || editReq.Method != "winc/applyEdit" {
+		t.Fatalf("expected winc/applyEdit for json-sort, got %+v (%v)", editReq, err)
+	}
+	_ = json.Unmarshal(editReq.Params, &editParams)
+	wantSort := "{\n    \"a\": 2,\n    \"z\": 1\n}"
+	if len(editParams.Edits) != 1 || editParams.Edits[0].Text != wantSort {
+		t.Fatalf("unexpected json-sort edit: %+v", editParams.Edits)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
+	_, _ = client.Read() // notify
+
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}
