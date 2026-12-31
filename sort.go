@@ -248,7 +248,7 @@ func parseIPOrCIDR(raw string) (ipKey, bool) {
 		return ipKey{addr: p.Addr().Unmap(), prefix: p.Bits()}, true
 	}
 	if a, err := netip.ParseAddr(s); err == nil {
-		return ipKey{addr: a, prefix: -1}, true
+		return ipKey{addr: a.Unmap(), prefix: -1}, true
 	}
 	return ipKey{}, false
 }

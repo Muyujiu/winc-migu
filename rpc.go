@@ -936,6 +936,29 @@ func findMatchRange(target string, baseStart position, needle string) (position,
 
 const maxDiffTextBytes = 16 << 20
 
+func shortExtractLabel(label string) string {
+	if r := []rune(label); len(r) > 36 {
+		if strings.HasPrefix(label, "正则 /") {
+			return "自定义正则"
+		}
+		return string(r[:35]) + "…"
+	}
+	return label
+}
+
+func formatPickLabel(match string) (string, string) {
+	if match == "" {
+		return "(空匹配)", " · 空字符串"
+	}
+	if strings.TrimSpace(match) == "" {
+		return fmt.Sprintf("(空白匹配 · %d 字符)", utf8.RuneCountInString(match)), " · 仅包含空白字符"
+	}
+	if r := []rune(match); len(r) > 190 {
+		return string(r[:190]) + "…", ""
+	}
+	return match, ""
+}
+
 func (p *Plugin) previewInDiffTab(label string, matches []string, output string, fallbackPopup func()) {
 	if len(output) > maxDiffTextBytes {
 		p.notifyUser("提取结果超过 16 MiB，无法在对比标签中完整打开，已切换为弹窗列表预览", false)
@@ -947,8 +970,9 @@ func (p *Plugin) previewInDiffTab(label string, matches []string, output string,
 		fallbackPopup()
 		return
 	}
+	displayLabel := shortExtractLabel(label)
 	p.rpc.Request("winc/showDiff", map[string]any{
-		"title": fmt.Sprintf("迷谷 · 提取结果 · %s", label),
+		"title": fmt.Sprintf("迷谷 · 提取结果 · %s", displayLabel),
 		"id":    "migu-extract-preview",
 		"left":  map[string]any{"title": "提取结果（原文未改动）", "text": ""},
 		"right": map[string]any{"title": fmt.Sprintf("共 %d 条（已去重）", len(matches)), "text": output},
@@ -962,7 +986,7 @@ func (p *Plugin) previewInDiffTab(label string, matches []string, output string,
 			p.notifyUser(reply.Error.Message, true)
 			return
 		}
-		p.notifyUser(fmt.Sprintf("已在对比标签预览 %d 条 %s（未修改原文；当前 Winc 版本暂不支持独立插件页）", len(matches), label), false)
+		p.notifyUser(fmt.Sprintf("已在对比标签预览 %d 条 %s（未修改原文；当前 Winc 版本暂不支持独立插件页）", len(matches), displayLabel), false)
 	})
 }
 
@@ -987,6 +1011,8 @@ func (p *Plugin) presentExtractResult(
 		output:      output,
 	}
 
+	displayLabel := shortExtractLabel(label)
+
 	popupPreview := func() {
 		limit := len(matches)
 		truncated := false
@@ -996,18 +1022,15 @@ func (p *Plugin) presentExtractResult(
 		}
 		items := make([]map[string]string, limit)
 		for i := 0; i < limit; i++ {
-			m := matches[i]
-			if r := []rune(m); len(r) > 190 {
-				m = string(r[:190]) + "…"
-			}
+			itemLabel, extra := formatPickLabel(matches[i])
 			items[i] = map[string]string{
-				"label":  m,
-				"detail": fmt.Sprintf("第 %d / %d 条 · 点击可在原文中定位", i+1, len(matches)),
+				"label":  itemLabel,
+				"detail": fmt.Sprintf("第 %d / %d 条%s · 点击可在原文中定位", i+1, len(matches), extra),
 			}
 		}
-		title := fmt.Sprintf("提取结果预览 · %s（%d 条）", label, len(matches))
+		title := fmt.Sprintf("提取结果预览 · %s（%d 条）", displayLabel, len(matches))
 		if truncated {
-			title = fmt.Sprintf("提取结果预览 · %s（显示前 1000 / %d 条）", label, len(matches))
+			title = fmt.Sprintf("提取结果预览 · %s（显示前 1000 / %d 条）", displayLabel, len(matches))
 		}
 		p.showPick(title, "输入关键词筛选，回车定位到原文", items, func(pickIdx int) {
 			sPos, ePos, ok := findMatchRange(target, start, matches[pickIdx])
@@ -1023,7 +1046,11 @@ func (p *Plugin) presentExtractResult(
 					End:      ePos,
 					Reversed: false,
 				}},
-			}, nil)
+			}, func(reply rpcMessage) {
+				if reply.Error != nil {
+					p.notifyUser(fmt.Sprintf("无法定位到原文（文档可能已修改或关闭）：%s", reply.Error.Message), true)
+				}
+			})
 		})
 	}
 

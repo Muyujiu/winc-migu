@@ -130,9 +130,9 @@ func autoDecodeDetect(input string) (decodeResult, error) {
 		}
 	}
 
-	// 5. URL 百分号编码
+	// 5. URL 百分号编码（路径/片段中的 + 保留原义，查询参数中的 + 按空格还原）
 	if rePercentByte.MatchString(input) {
-		if out, err := url.QueryUnescape(input); err == nil && out != input && utf8.ValidString(out) {
+		if out, err := unescapeURLSmart(input); err == nil && out != input && utf8.ValidString(out) {
 			return decodeResult{Kind: "URL 编码", Output: out}, nil
 		}
 	}
@@ -164,6 +164,39 @@ func autoDecodeBest(input string) (string, error) {
 		return "", err
 	}
 	return res.Output, nil
+}
+
+// unescapeURLSmart 对 URL 路径/片段使用 PathUnescape 以保留字面量 '+'，
+// 仅对查询参数或普通查询串使用 QueryUnescape（将 '+' 还原为空格）。
+func unescapeURLSmart(input string) (string, error) {
+	if !strings.Contains(input, "://") && !strings.HasPrefix(input, "/") {
+		return url.QueryUnescape(input)
+	}
+	mainPart, fragPart, hasFrag := strings.Cut(input, "#")
+	pathPart, queryPart, hasQuery := strings.Cut(mainPart, "?")
+	decPath, err := url.PathUnescape(pathPart)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(decPath)
+	if hasQuery {
+		decQuery, err := url.QueryUnescape(queryPart)
+		if err != nil {
+			return "", err
+		}
+		b.WriteByte('?')
+		b.WriteString(decQuery)
+	}
+	if hasFrag {
+		decFrag, err := url.PathUnescape(fragPart)
+		if err != nil {
+			return "", err
+		}
+		b.WriteByte('#')
+		b.WriteString(decFrag)
+	}
+	return b.String(), nil
 }
 
 func decodeBase64Flexible(input string) (string, error) {

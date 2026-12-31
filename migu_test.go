@@ -593,3 +593,44 @@ func TestExtractPreviewFallbackToShowDiff(t *testing.T) {
 		runCase(t, false, true)
 	})
 }
+
+func TestEdgeCaseFixes(t *testing.T) {
+	// 1. URL 路径中的 + 保留原义，query 中的 + 还原为空格
+	res, err := autoDecodeDetect("https://example.com/a+b%20c?q=hello+world%21#sec+1%20x")
+	if err != nil || res.Kind != "URL 编码" || res.Output != "https://example.com/a+b c?q=hello world!#sec+1 x" {
+		t.Fatalf("smart URL decode failed: %+v %v", res, err)
+	}
+	res, err = autoDecodeDetect("q=a+b%20c")
+	if err != nil || res.Output != "q=a b c" {
+		t.Fatalf("query URL decode failed: %+v %v", res, err)
+	}
+	res, err = autoDecodeDetect("/docs/c++%20guide")
+	if err != nil || res.Output != "/docs/c++ guide" {
+		t.Fatalf("path URL decode failed: %+v %v", res, err)
+	}
+
+	// 2. IPv4-mapped IPv6 纯地址与 CIDR 一致视为 IPv4
+	lines := []string{"::ffff:192.168.1.20", "10.0.0.1", "::ffff:192.168.1.2/120"}
+	gotV4 := sortIPv4(lines, false)
+	wantV4 := []string{"10.0.0.1", "::ffff:192.168.1.2/120", "::ffff:192.168.1.20"}
+	if !reflect.DeepEqual(gotV4, wantV4) {
+		t.Fatalf("sortIPv4 mapped IPv6 mismatch: got=%v want=%v", gotV4, wantV4)
+	}
+
+	// 3. 空白 / 空正则匹配项生成非空占位标签（满足 Winc showPick 校验）
+	if lbl, extra := formatPickLabel(""); strings.TrimSpace(lbl) == "" || extra == "" {
+		t.Fatalf("empty match label invalid: %q %q", lbl, extra)
+	}
+	if lbl, extra := formatPickLabel("   "); strings.TrimSpace(lbl) == "" || !strings.Contains(lbl, "3") || extra == "" {
+		t.Fatalf("whitespace match label invalid: %q %q", lbl, extra)
+	}
+
+	// 4. 超长正则使用短标题
+	longLabel := "正则 /" + strings.Repeat("a", 100) + "/"
+	if got := shortExtractLabel(longLabel); got != "自定义正则" {
+		t.Fatalf("shortExtractLabel mismatch: %q", got)
+	}
+	if got := shortExtractLabel("域名"); got != "域名" {
+		t.Fatalf("shortExtractLabel changed short label: %q", got)
+	}
+}
