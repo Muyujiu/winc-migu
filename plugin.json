@@ -3,7 +3,7 @@
   "type": "code",
   "id": "migu",
   "name": "%plugin.name%",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "winc": ">=0.4.0",
   "license": "MIT",
   "description": "%plugin.description%",
@@ -35,34 +35,34 @@
     ],
     "binaries": {
       "macos-arm64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-macos-arm64.zip",
-        "sha256": "ad20c98171e027dc8fb618c0d8affce204c22b1ed32b7dd0962225382a107f47",
-        "size": 3089612
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-macos-arm64.zip",
+        "sha256": "0d13089df7154a5c207d0b4d335370c668efeae738dca9f6ce634d7f950168e5",
+        "size": 3106124
       },
       "macos-x64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-macos-x64.zip",
-        "sha256": "63e2158827635d927879f14b0a85024ac1c30a21e0c5cbd86b5931d1e6c9ab79",
-        "size": 3249626
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-macos-x64.zip",
+        "sha256": "21d6bb19319481d5623ca33a5a9bba92290e5c16eee5214f65e322988d655a81",
+        "size": 3253722
       },
       "linux-arm64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-linux-arm64.zip",
-        "sha256": "53da66cc4ab20e72de3103eeab2f27c9e8f083c0b7241fcd83cb86c2ff79c8f9",
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-linux-arm64.zip",
+        "sha256": "bd9dab034fc8aff160c16843bb149c011b38ce4c482c6a04640c45ec7b0c2842",
         "size": 3146018
       },
       "linux-x64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-linux-x64.zip",
-        "sha256": "e466b90459c821e8f21a6e6f773d704457c8005851554309a11fc991121964be",
-        "size": 3154210
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-linux-x64.zip",
+        "sha256": "7bc523b954b421a12d5db5abbfb6d0c873e2152fea803fbfa81f36892c7c9246",
+        "size": 3158306
       },
       "windows-arm64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-windows-arm64.zip",
-        "sha256": "382b92b9cacd505bf5fb8ddf6aaaddb7ce1409f553bd6abf45ab4540365f0e66",
-        "size": 3071090
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-windows-arm64.zip",
+        "sha256": "52d16e5a4e9c511a2269893a28eea02f40fabf99e1d83d07c02a3ffbd5003e16",
+        "size": 3075698
       },
       "windows-x64": {
-        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.2/migu-v0.1.2-windows-x64.zip",
-        "sha256": "1a1eb8ce466c519a41a5f379b8baf9b402a99b7410644cf5ad4df784b44ef852",
-        "size": 3290738
+        "url": "https://github.com/Muyujiu/winc-migu/releases/download/v0.1.3/migu-v0.1.3-windows-x64.zip",
+        "sha256": "ae8090b723a7b13156cd4f0b233b9820d738377bf555dd5787e824b57fd6b58e",
+        "size": 3295858
       }
     }
   },
