@@ -107,13 +107,8 @@ func (r *RPC) Notify(method string, params any) {
 	})
 }
 
-func (r *RPC) Request(method string, params any, cb func(rpcMessage)) {
-	id := r.nextID
-	r.nextID++
-	if cb != nil {
-		r.pending[id] = cb
-	}
-	_ = r.sendRaw(struct {
+func marshalRequestEnvelope(id int64, method string, params any) ([]byte, error) {
+	return json.Marshal(struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      int64  `json:"id"`
 		Method  string `json:"method"`
@@ -124,6 +119,27 @@ func (r *RPC) Request(method string, params any, cb func(rpcMessage)) {
 		Method:  method,
 		Params:  params,
 	})
+}
+
+func (r *RPC) RequestWithLimit(method string, params any, maxBytes int, cb func(rpcMessage)) (bool, int) {
+	id := r.nextID
+	data, err := marshalRequestEnvelope(id, method, params)
+	if err != nil {
+		return false, 0
+	}
+	if maxBytes > 0 && len(data) > maxBytes {
+		return false, len(data)
+	}
+	r.nextID++
+	if cb != nil {
+		r.pending[id] = cb
+	}
+	_ = r.sendJSONBytes(data)
+	return true, len(data)
+}
+
+func (r *RPC) Request(method string, params any, cb func(rpcMessage)) {
+	_, _ = r.RequestWithLimit(method, params, 0, cb)
 }
 
 func (r *RPC) dispatchReply(msg rpcMessage) bool {
@@ -294,6 +310,51 @@ func lineRangeEdit(rawText string, startIdx, endIdx int, replacementLines []stri
 	}
 }
 
+// minimalLineRangeEdit 裁掉未变化的首尾行，尽量缩小 winc/applyEdit 的 JSON 体积（避免触及 1 MiB 上限）。
+func minimalLineRangeEdit(rawText string, startIdx, endIdx int, origLines, replacementLines []string) (textEdit, bool) {
+	prefix := 0
+	for prefix < len(origLines) && prefix < len(replacementLines) && origLines[prefix] == replacementLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(origLines)-prefix && suffix < len(replacementLines)-prefix &&
+		origLines[len(origLines)-1-suffix] == replacementLines[len(replacementLines)-1-suffix] {
+		suffix++
+	}
+	newStart := startIdx + prefix
+	newEnd := endIdx - suffix
+	newRepl := replacementLines[prefix : len(replacementLines)-suffix]
+	if newStart == newEnd && len(newRepl) == 0 {
+		return textEdit{}, false
+	}
+	if len(newRepl) > 0 && newStart < newEnd {
+		return lineRangeEdit(rawText, newStart, newEnd, newRepl), true
+	}
+	rawLines := strings.Split(normalizeNewlines(rawText), "\n")
+	if len(newRepl) == 0 {
+		if newEnd < len(rawLines) {
+			return textEdit{
+				Start: position{Line: newStart + 1, Column: 1},
+				End:   position{Line: newEnd + 1, Column: 1},
+				Text:  "",
+			}, true
+		}
+		if newStart > 0 {
+			return textEdit{
+				Start: position{Line: newStart, Column: utf8.RuneCountInString(rawLines[newStart-1]) + 1},
+				End:   position{Line: newEnd, Column: utf8.RuneCountInString(rawLines[newEnd-1]) + 1},
+				Text:  "",
+			}, true
+		}
+		return textEdit{
+			Start: position{Line: 1, Column: 1},
+			End:   position{Line: newEnd, Column: utf8.RuneCountInString(rawLines[newEnd-1]) + 1},
+			Text:  "",
+		}, true
+	}
+	return lineRangeEdit(rawText, startIdx, endIdx, replacementLines), true
+}
+
 func deleteSingleLineEdit(rawText string, targetLine int) (textEdit, bool) {
 	rawLines := strings.Split(normalizeNewlines(rawText), "\n")
 	total := len(rawLines)
@@ -381,9 +442,13 @@ func (p *Plugin) notifyUser(message string, isError bool) {
 	p.rpc.Notify("winc/notify", params)
 }
 
-// maxDecorationsBytes 为 winc/setDecorations 单条 JSON-RPC 正文的保守字节上限。
-// Winc 对非 LARGE_METHODS 消息强制限制 MAX_OTHER = 1 MiB（1,048,576 字节），此处留出约 44 KiB 余量。
-const maxDecorationsBytes = 980 * 1024
+// maxOtherMessageBytes 为非 LARGE_METHODS 单条 JSON-RPC 消息正文的保守字节上限。
+// Winc 对 winc/setDecorations、winc/showDiff、winc/applyEdit、winc/showPick 等均强制限制 MAX_OTHER = 1 MiB（1,048,576 字节），此处留出约 44 KiB 余量。
+const (
+	maxOtherMessageBytes = 980 * 1024
+	maxDecorationsBytes  = maxOtherMessageBytes
+	autoMarkLiveMaxBytes = 256 * 1024
+)
 
 func marshalDecorationsEnvelope(docID, revision int64, items []decorationItem) ([]byte, error) {
 	if items == nil {
@@ -468,18 +533,32 @@ func (p *Plugin) refreshMarks(doc *docState, notifyResult bool) {
 		}
 		return
 	}
+	pausedAutoMark := false
+	if doc.autoMark && len(body) > autoMarkLiveMaxBytes {
+		doc.autoMark = false
+		pausedAutoMark = true
+	}
 	if !notifyResult {
+		if pausedAutoMark {
+			p.notifyUser("重复项标记数据较大，已暂停输入时自动刷新（修改后可重新点击「标记重复行」更新）", false)
+		}
 		return
+	}
+	suffix := ""
+	if pausedAutoMark {
+		suffix = "；数据较大，已关闭输入时自动刷新"
 	}
 	switch {
 	case groupCount == 0:
 		p.notifyUser("未发现重复行", false)
+	case truncated && sentCount == 0:
+		p.notifyUser(fmt.Sprintf("重复项数据过大，受 1 MiB 协议上限限制未能标记（共 %d 行 / %d 组）", markedCount, groupCount), true)
 	case truncated:
-		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，已按协议上限截断；点击标注可弹菜单）", sentCount, markedCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，已按协议上限截断；点击标注可弹菜单%s）", sentCount, markedCount, groupCount, suffix), false)
 	case tier >= decoTierCompactText:
-		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；点击行尾标注或图标可弹出完整操作菜单）", sentCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；点击行尾标注或图标可弹出完整操作菜单%s）", sentCount, groupCount, suffix), false)
 	default:
-		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组）", sentCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组%s）", sentCount, groupCount, suffix), false)
 	}
 }
 
@@ -747,25 +826,71 @@ func (p *Plugin) withActiveEditor(fn func(editorState)) {
 }
 
 func (p *Plugin) applyEdit(docID, revision int64, edits []textEdit, successMsg string) {
-	p.rpc.Request("winc/applyEdit", map[string]any{
+	params := map[string]any{
 		"document": docID,
 		"revision": revision,
 		"edits":    edits,
-	}, func(reply rpcMessage) {
+	}
+	sent, size := p.rpc.RequestWithLimit("winc/applyEdit", params, maxOtherMessageBytes, func(reply rpcMessage) {
 		if reply.Error != nil {
 			p.notifyUser(reply.Error.Message, true)
 			return
 		}
 		p.notifyUser(successMsg, false)
 	})
+	if !sent {
+		if size > maxOtherMessageBytes {
+			p.notifyUser(fmt.Sprintf("修改内容序列化后达到 %.2f MiB，超过 Winc 单条消息 1 MiB 协议上限（请先选中较小的文本片段再执行）", float64(size)/(1<<20)), true)
+			return
+		}
+		p.notifyUser("生成编辑请求失败", true)
+	}
 }
 
-func (p *Plugin) showPick(title, placeholder string, items []map[string]string, onPick func(int)) {
-	p.rpc.Request("winc/showPick", map[string]any{
+func fitPickItemsWithinBudget(id int64, title, placeholder string, items []map[string]string, maxBytes int) ([]map[string]string, string, bool) {
+	params := map[string]any{
 		"title":       title,
 		"placeholder": placeholder,
 		"items":       items,
-	}, func(reply rpcMessage) {
+	}
+	if data, err := marshalRequestEnvelope(id, "winc/showPick", params); err == nil && len(data) <= maxBytes {
+		return items, title, false
+	}
+	lo, hi, best := 1, len(items), 0
+	var bestTitle string
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidateTitle := fmt.Sprintf("%s（受 1 MiB 限制，显示前 %d / %d 条）", title, mid, len(items))
+		params["title"] = candidateTitle
+		params["items"] = items[:mid]
+		if data, err := marshalRequestEnvelope(id, "winc/showPick", params); err == nil && len(data) <= maxBytes {
+			best = mid
+			bestTitle = candidateTitle
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 {
+		return nil, title, true
+	}
+	return items[:best], bestTitle, true
+}
+
+func (p *Plugin) showPick(title, placeholder string, items []map[string]string, onPick func(int)) {
+	if len(items) == 0 {
+		return
+	}
+	fittedItems, fittedTitle, _ := fitPickItemsWithinBudget(p.rpc.nextID, title, placeholder, items, maxOtherMessageBytes)
+	if len(fittedItems) == 0 {
+		p.notifyUser("列表内容过大，超过 Winc 单条消息 1 MiB 协议上限", true)
+		return
+	}
+	sent, _ := p.rpc.RequestWithLimit("winc/showPick", map[string]any{
+		"title":       fittedTitle,
+		"placeholder": placeholder,
+		"items":       fittedItems,
+	}, maxOtherMessageBytes, func(reply rpcMessage) {
 		if reply.Error != nil {
 			p.notifyUser(reply.Error.Message, true)
 			return
@@ -779,10 +904,13 @@ func (p *Plugin) showPick(title, placeholder string, items []map[string]string, 
 		if err := json.Unmarshal(reply.Result, &res); err != nil || res.Index == nil {
 			return
 		}
-		if *res.Index >= 0 && *res.Index < len(items) {
+		if *res.Index >= 0 && *res.Index < len(fittedItems) {
 			onPick(*res.Index)
 		}
 	})
+	if !sent {
+		p.notifyUser("列表内容过大，超过 Winc 单条消息 1 MiB 协议上限", true)
+	}
 }
 
 func (p *Plugin) showInput(title, placeholder string, onSubmit func(string)) {
@@ -1068,8 +1196,6 @@ func findMatchRange(target string, baseStart position, needle string) (position,
 	return sPos, ePos, true
 }
 
-const maxDiffTextBytes = 16 << 20
-
 func shortExtractLabel(label string) string {
 	if r := []rune(label); len(r) > 36 {
 		if strings.HasPrefix(label, "正则 /") {
@@ -1093,27 +1219,36 @@ func formatPickLabel(match string) (string, string) {
 	return match, ""
 }
 
-func (p *Plugin) previewInDiffTab(label string, matches []string, output string, fallbackPopup func()) {
-	if len(output) > maxDiffTextBytes {
-		p.notifyUser("提取结果超过 16 MiB，无法在对比标签中完整打开，已切换为弹窗列表预览", false)
-		fallbackPopup()
-		return
+func isTooLargeError(err *rpcError) bool {
+	if err == nil {
+		return false
 	}
+	msg := strings.ToLower(err.Message)
+	return strings.Contains(msg, "too large") || strings.Contains(msg, "toolarge") || strings.Contains(msg, "1 mib") || strings.Contains(msg, "上限")
+}
+
+func (p *Plugin) previewInDiffTab(label string, matches []string, output string, fallbackPopup func()) {
 	if !p.supportsRequest("winc/showDiff") {
 		p.notifyUser("当前 Winc 版本不支持新标签预览，已切换为弹窗列表预览（未修改原文）", false)
 		fallbackPopup()
 		return
 	}
 	displayLabel := shortExtractLabel(label)
-	p.rpc.Request("winc/showDiff", map[string]any{
+	params := map[string]any{
 		"title": fmt.Sprintf("迷谷 · 提取结果 · %s", displayLabel),
 		"id":    "migu-extract-preview",
 		"left":  map[string]any{"title": "提取结果（原文未改动）", "text": ""},
 		"right": map[string]any{"title": fmt.Sprintf("共 %d 条（已去重）", len(matches)), "text": output},
-	}, func(reply rpcMessage) {
+	}
+	sent, size := p.rpc.RequestWithLimit("winc/showDiff", params, maxOtherMessageBytes, func(reply rpcMessage) {
 		if reply.Error != nil {
 			if isMethodNotFound(reply.Error) {
 				p.notifyUser("当前 Winc 版本不支持新标签预览，已切换为弹窗列表预览（未修改原文）", false)
+				fallbackPopup()
+				return
+			}
+			if isTooLargeError(reply.Error) {
+				p.notifyUser("提取结果超过 Winc 单条消息 1 MiB 协议上限，已切换为弹窗列表预览（未修改原文）", false)
 				fallbackPopup()
 				return
 			}
@@ -1122,6 +1257,15 @@ func (p *Plugin) previewInDiffTab(label string, matches []string, output string,
 		}
 		p.notifyUser(fmt.Sprintf("已在对比标签预览 %d 条 %s（未修改原文；当前 Winc 版本暂不支持独立插件页）", len(matches), displayLabel), false)
 	})
+	if !sent {
+		if size > maxOtherMessageBytes {
+			p.notifyUser(fmt.Sprintf("提取结果序列化后达到 %.2f MiB，超过 Winc 单条消息 1 MiB 协议上限，已切换为弹窗列表预览（未修改原文）", float64(size)/(1<<20)), false)
+			fallbackPopup()
+			return
+		}
+		p.notifyUser("生成对比预览请求失败，已切换为弹窗列表预览", false)
+		fallbackPopup()
+	}
 }
 
 func (p *Plugin) presentExtractResult(
@@ -1265,7 +1409,11 @@ func (p *Plugin) actionRemoveDuplicates(ed editorState) {
 		p.notifyUser("没有需要删除的重复行", false)
 		return
 	}
-	edit := lineRangeEdit(ed.Text, startIdx, endIdx, cleaned)
+	edit, changed := minimalLineRangeEdit(ed.Text, startIdx, endIdx, lines[startIdx:endIdx], cleaned)
+	if !changed {
+		p.notifyUser("没有需要删除的重复行", false)
+		return
+	}
 	p.applyEdit(ed.Document, ed.Revision, []textEdit{edit}, fmt.Sprintf("已删除 %d 行重复项", removed))
 }
 
@@ -1286,14 +1434,8 @@ func (p *Plugin) actionSort(ed editorState, opt sortOption) {
 		return
 	}
 	sorted := opt.Fn(target, opt.Reverse)
-	same := true
-	for i := range target {
-		if target[i] != sorted[i] {
-			same = false
-			break
-		}
-	}
-	if same {
+	edit, changed := minimalLineRangeEdit(ed.Text, startIdx, endIdx, target, sorted)
+	if !changed {
 		p.notifyUser(fmt.Sprintf("当前已满足「%s」，无需变动", opt.Label), false)
 		return
 	}
@@ -1301,6 +1443,5 @@ func (p *Plugin) actionSort(ed editorState, opt sortOption) {
 	if startIdx != 0 || endIdx != len(lines) {
 		scope = "选中"
 	}
-	edit := lineRangeEdit(ed.Text, startIdx, endIdx, sorted)
 	p.applyEdit(ed.Document, ed.Revision, []textEdit{edit}, fmt.Sprintf("已完成「%s」（%s %d 行）", opt.Label, scope, len(target)))
 }

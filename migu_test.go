@@ -272,8 +272,8 @@ func TestBinaryEndToEndJSONRPC(t *testing.T) {
 		Edits []textEdit `json:"edits"`
 	}
 	_ = json.Unmarshal(editReq.Params, &editParams)
-	expected := "10.0.0.1\n192.168.1.10\n192.168.1.10\n::1"
-	if len(editParams.Edits) != 1 || editParams.Edits[0].Text != expected {
+	expected := "10.0.0.1\n192.168.1.10\n192.168.1.10\n::1\n"
+	if len(editParams.Edits) != 1 || applyIncrementalChange(text, editParams.Edits[0].Start, editParams.Edits[0].End, editParams.Edits[0].Text) != expected {
 		t.Fatalf("unexpected edit: %+v", editParams.Edits)
 	}
 	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
@@ -799,5 +799,94 @@ func TestCompactDecorationClickOpensShowPick(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}
+
+func TestOneMiBGuardsAndMinimalEdits(t *testing.T) {
+	// 1. minimalLineRangeEdit 裁掉相同首尾行并正确处理删行换行符
+	orig := []string{"a", "b", "c", "d"}
+	raw := strings.Join(orig, "\n")
+
+	if ed, ok := minimalLineRangeEdit(raw, 0, 4, orig, []string{"a", "c", "d"}); !ok ||
+		applyIncrementalChange(raw, ed.Start, ed.End, ed.Text) != "a\nc\nd" {
+		t.Fatalf("delete middle line mismatch: ok=%v ed=%+v got=%q", ok, ed, applyIncrementalChange(raw, ed.Start, ed.End, ed.Text))
+	}
+	if ed, ok := minimalLineRangeEdit(raw, 0, 4, orig, []string{"a", "b", "c"}); !ok ||
+		applyIncrementalChange(raw, ed.Start, ed.End, ed.Text) != "a\nb\nc" {
+		t.Fatalf("delete last line mismatch: ok=%v ed=%+v got=%q", ok, ed, applyIncrementalChange(raw, ed.Start, ed.End, ed.Text))
+	}
+	if ed, ok := minimalLineRangeEdit(raw, 0, 4, orig, []string{"a", "c", "b", "d"}); !ok ||
+		ed.Start != (position{Line: 2, Column: 1}) || ed.End != (position{Line: 3, Column: 2}) ||
+		applyIncrementalChange(raw, ed.Start, ed.End, ed.Text) != "a\nc\nb\nd" {
+		t.Fatalf("minimal swap mismatch: ok=%v ed=%+v", ok, ed)
+	}
+	if _, ok := minimalLineRangeEdit(raw, 0, 4, orig, orig); ok {
+		t.Fatal("expected changed=false for identical lines")
+	}
+
+	// 2. applyEdit 超 1 MiB 时不发送 doomed 请求，改为友好错误通知
+	var out bytes.Buffer
+	rpc := NewRPC(bytes.NewReader(nil), &out)
+	p := NewPlugin(rpc)
+	bigText := strings.Repeat("A", maxOtherMessageBytes+1024)
+	p.applyEdit(1, 1, []textEdit{{Start: position{1, 1}, End: position{1, 1}, Text: bigText}}, "ok")
+	if len(rpc.pending) != 0 {
+		t.Fatal("oversized applyEdit should not enqueue pending callback")
+	}
+	if !strings.Contains(out.String(), `"winc/notify"`) || !strings.Contains(out.String(), "1 MiB") {
+		t.Fatalf("expected 1 MiB error notification, got: %s", out.String())
+	}
+
+	// 3. previewInDiffTab 超 1 MiB 时自动回退到 fallbackPopup
+	out.Reset()
+	rpc2 := NewRPC(bytes.NewReader(nil), &out)
+	p2 := NewPlugin(rpc2)
+	fellBack := false
+	p2.previewInDiffTab("自定义正则", []string{"x"}, bigText, func() { fellBack = true })
+	if !fellBack {
+		t.Fatal("expected oversized showDiff to fall back to popup")
+	}
+	if strings.Contains(out.String(), `"winc/showDiff"`) {
+		t.Fatalf("oversized showDiff should not have been sent: %s", out.String())
+	}
+
+	// 4. fitPickItemsWithinBudget 在极端转义/多字节下将 showPick 控制在 1 MiB 内
+	heavyItems := make([]map[string]string, 1000)
+	heavyVal := strings.Repeat(`"😀"`, 190) // JSON 含大量转义与 4 字节 emoji
+	for i := range heavyItems {
+		heavyItems[i] = map[string]string{
+			"label":  heavyVal,
+			"detail": heavyVal,
+		}
+	}
+	fitted, fittedTitle, trimmed := fitPickItemsWithinBudget(1, "预览", "筛选", heavyItems, maxOtherMessageBytes)
+	if !trimmed || len(fitted) == 0 || len(fitted) >= len(heavyItems) {
+		t.Fatalf("expected heavy showPick items to be trimmed, got len=%d trimmed=%v", len(fitted), trimmed)
+	}
+	if !strings.Contains(fittedTitle, "1 MiB") {
+		t.Fatalf("expected updated title with 1 MiB notice, got %q", fittedTitle)
+	}
+	env, err := marshalRequestEnvelope(1, "winc/showPick", map[string]any{
+		"title": fittedTitle, "placeholder": "筛选", "items": fitted,
+	})
+	if err != nil || len(env) > maxOtherMessageBytes {
+		t.Fatalf("fitted showPick still too large: %d (%v)", len(env), err)
+	}
+
+	// 5. 大文件（> 256 KiB）标记后自动关闭 autoMark 以避免每次按键发送大包
+	out.Reset()
+	rpc3 := NewRPC(bytes.NewReader(nil), &out)
+	p3 := NewPlugin(rpc3)
+	bigLines := make([]string, 5000)
+	for i := range bigLines {
+		bigLines[i] = fmt.Sprintf("item-%04d", i%2500)
+	}
+	doc := &docState{document: 9, revision: 1, text: strings.Join(bigLines, "\n"), autoMark: true}
+	p3.refreshMarks(doc, true)
+	if doc.autoMark {
+		t.Fatal("expected autoMark to pause automatically when decorations exceed 256 KiB")
+	}
+	if !strings.Contains(out.String(), "已关闭输入时自动刷新") {
+		t.Fatalf("expected autoMark pause note in notify, got last chunk length=%d", out.Len())
 	}
 }
