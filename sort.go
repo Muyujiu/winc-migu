@@ -352,7 +352,7 @@ type decorationMenuItem struct {
 
 type decorationItem struct {
 	Line    int                  `json:"line"`
-	ID      string               `json:"id"`
+	ID      string               `json:"id,omitempty"`
 	Text    string               `json:"text"`
 	Icon    string               `json:"icon,omitempty"`
 	Tone    string               `json:"tone,omitempty"`
@@ -360,7 +360,21 @@ type decorationItem struct {
 	Menu    []decorationMenuItem `json:"menu,omitempty"`
 }
 
+// decoTier 控制重复行标注的精简级别，以适配 Winc 对 winc/setDecorations 单条消息 1 MiB（MAX_OTHER）的上限。
+type decoTier int
+
+const (
+	decoTierFull        decoTier = iota // 完整文本 + 图标 + Tooltip + 带图标菜单
+	decoTierCompactMenu                 // 精简文本 + 图标 + 短文案菜单（无 Tooltip / 菜单图标），保留点击菜单
+	decoTierCompactText                 // 精简文本 + 图标（无 Tooltip / ID / 菜单）
+	decoTierMinimal                     // 仅行号 + 最短文本
+)
+
 func buildDuplicateDecorations(lines []string) ([]decorationItem, map[int]int, int, int, bool) {
+	return buildDuplicateDecorationsWithTier(lines, decoTierFull)
+}
+
+func buildDuplicateDecorationsWithTier(lines []string, tier decoTier) ([]decorationItem, map[int]int, int, int, bool) {
 	groups := make(map[string][]int)
 	var order []string
 	for idx, line := range lines {
@@ -385,17 +399,20 @@ func buildDuplicateDecorations(lines []string) ([]decorationItem, map[int]int, i
 		}
 		groupCount++
 		first := nums[0]
-		previewCount := len(nums)
-		if previewCount > maxPreviewLines {
-			previewCount = maxPreviewLines
-		}
-		previewParts := make([]string, previewCount)
-		for i := 0; i < previewCount; i++ {
-			previewParts[i] = strconv.Itoa(nums[i])
-		}
-		preview := strings.Join(previewParts, ", ")
-		if len(nums) > maxPreviewLines {
-			preview += fmt.Sprintf(", …（共 %d 行）", len(nums))
+		var preview string
+		if tier == decoTierFull {
+			previewCount := len(nums)
+			if previewCount > maxPreviewLines {
+				previewCount = maxPreviewLines
+			}
+			previewParts := make([]string, previewCount)
+			for i := 0; i < previewCount; i++ {
+				previewParts[i] = strconv.Itoa(nums[i])
+			}
+			preview = strings.Join(previewParts, ", ")
+			if len(nums) > maxPreviewLines {
+				preview += fmt.Sprintf(", …（共 %d 行）", len(nums))
+			}
 		}
 
 		for idx, lineNo := range nums {
@@ -405,38 +422,73 @@ func buildDuplicateDecorations(lines []string) ([]decorationItem, map[int]int, i
 				continue
 			}
 
-			var text, tone, tooltip string
-			var menu []decorationMenuItem
-			if idx == 0 {
-				text = fmt.Sprintf("重复 ×%d（首行）", len(nums))
-				tone = "info"
-				tooltip = fmt.Sprintf("此行共出现 %d 次，行号：%s", len(nums), preview)
-				menu = []decorationMenuItem{
-					{ID: "remove-others", Title: "删除全部重复行（仅保留首次）", Icon: "winc:delete"},
-					{ID: "remove-this-line", Title: "仅删除这一行", Icon: "winc:clean"},
-					{ID: "clear-marks", Title: "清除全部重复项标记", Icon: "winc:check"},
+			var item decorationItem
+			item.Line = lineNo
+			isFirst := idx == 0
+
+			switch tier {
+			case decoTierFull:
+				item.ID = fmt.Sprintf("dup-%d", lineNo)
+				item.Icon = "winc:warning"
+				if isFirst {
+					item.Text = fmt.Sprintf("重复 ×%d（首行）", len(nums))
+					item.Tone = "info"
+					item.Tooltip = fmt.Sprintf("此行共出现 %d 次，行号：%s", len(nums), preview)
+					item.Menu = []decorationMenuItem{
+						{ID: "remove-others", Title: "删除全部重复行（仅保留首次）", Icon: "winc:delete"},
+						{ID: "remove-this-line", Title: "仅删除这一行", Icon: "winc:clean"},
+						{ID: "clear-marks", Title: "清除全部重复项标记", Icon: "winc:check"},
+					}
+				} else {
+					item.Text = fmt.Sprintf("重复 ×%d · 同第 %d 行", len(nums), first)
+					item.Tone = "warning"
+					item.Tooltip = fmt.Sprintf("与第 %d 行完全相同，共出现 %d 次（行号：%s）", first, len(nums), preview)
+					item.Menu = []decorationMenuItem{
+						{ID: "jump-first", Title: fmt.Sprintf("跳转到首次出现（第 %d 行）", first), Icon: "winc:search"},
+						{ID: "remove-this-line", Title: "仅删除这一行", Icon: "winc:clean"},
+						{ID: "remove-others", Title: "删除全部重复行（仅保留首次）", Icon: "winc:delete"},
+						{ID: "clear-marks", Title: "清除全部重复项标记", Icon: "winc:check"},
+					}
 				}
-			} else {
-				text = fmt.Sprintf("重复 ×%d · 同第 %d 行", len(nums), first)
-				tone = "warning"
-				tooltip = fmt.Sprintf("与第 %d 行完全相同，共出现 %d 次（行号：%s）", first, len(nums), preview)
-				menu = []decorationMenuItem{
-					{ID: "jump-first", Title: fmt.Sprintf("跳转到首次出现（第 %d 行）", first), Icon: "winc:search"},
-					{ID: "remove-this-line", Title: "仅删除这一行", Icon: "winc:clean"},
-					{ID: "remove-others", Title: "删除全部重复行（仅保留首次）", Icon: "winc:delete"},
-					{ID: "clear-marks", Title: "清除全部重复项标记", Icon: "winc:check"},
+			case decoTierCompactMenu:
+				item.ID = fmt.Sprintf("d%d", lineNo)
+				item.Icon = "winc:warning"
+				if isFirst {
+					item.Text = fmt.Sprintf("重复×%d（首）", len(nums))
+					item.Tone = "info"
+					item.Menu = []decorationMenuItem{
+						{ID: "remove-others", Title: "删全部重复"},
+						{ID: "remove-this-line", Title: "删此行"},
+						{ID: "clear-marks", Title: "清标记"},
+					}
+				} else {
+					item.Text = fmt.Sprintf("重复×%d·#%d", len(nums), first)
+					item.Tone = "warning"
+					item.Menu = []decorationMenuItem{
+						{ID: "jump-first", Title: "跳至首行"},
+						{ID: "remove-this-line", Title: "删此行"},
+						{ID: "remove-others", Title: "删全部重复"},
+						{ID: "clear-marks", Title: "清标记"},
+					}
+				}
+			case decoTierCompactText:
+				item.Icon = "winc:warning"
+				if isFirst {
+					item.Text = fmt.Sprintf("重复×%d（首）", len(nums))
+					item.Tone = "info"
+				} else {
+					item.Text = fmt.Sprintf("重复×%d·#%d", len(nums), first)
+					item.Tone = "warning"
+				}
+			default: // decoTierMinimal
+				if isFirst {
+					item.Text = fmt.Sprintf("×%d首", len(nums))
+				} else {
+					item.Text = fmt.Sprintf("×%d#%d", len(nums), first)
 				}
 			}
 
-			items = append(items, decorationItem{
-				Line:    lineNo,
-				ID:      fmt.Sprintf("dup-%d", lineNo),
-				Text:    text,
-				Icon:    "winc:warning",
-				Tone:    tone,
-				Tooltip: tooltip,
-				Menu:    menu,
-			})
+			items = append(items, item)
 		}
 	}
 

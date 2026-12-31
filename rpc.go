@@ -77,11 +77,7 @@ func (r *RPC) Read() (rpcMessage, error) {
 	return msg, nil
 }
 
-func (r *RPC) sendRaw(v any) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
+func (r *RPC) sendJSONBytes(data []byte) error {
 	if _, err := fmt.Fprintf(r.writer, "Content-Length: %d\r\n\r\n", len(data)); err != nil {
 		return err
 	}
@@ -89,6 +85,14 @@ func (r *RPC) sendRaw(v any) error {
 		return err
 	}
 	return r.writer.Flush()
+}
+
+func (r *RPC) sendRaw(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return r.sendJSONBytes(data)
 }
 
 func (r *RPC) Notify(method string, params any) {
@@ -377,22 +381,93 @@ func (p *Plugin) notifyUser(message string, isError bool) {
 	p.rpc.Notify("winc/notify", params)
 }
 
-func (p *Plugin) sendDecorations(doc *docState, items []decorationItem) {
+// maxDecorationsBytes 为 winc/setDecorations 单条 JSON-RPC 正文的保守字节上限。
+// Winc 对非 LARGE_METHODS 消息强制限制 MAX_OTHER = 1 MiB（1,048,576 字节），此处留出约 44 KiB 余量。
+const maxDecorationsBytes = 980 * 1024
+
+func marshalDecorationsEnvelope(docID, revision int64, items []decorationItem) ([]byte, error) {
 	if items == nil {
 		items = []decorationItem{}
 	}
-	p.rpc.Notify("winc/setDecorations", map[string]any{
-		"document": doc.document,
-		"revision": doc.revision,
-		"items":    items,
+	return json.Marshal(struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+		Params  struct {
+			Document int64            `json:"document"`
+			Revision int64            `json:"revision"`
+			Items    []decorationItem `json:"items"`
+		} `json:"params"`
+	}{
+		JSONRPC: "2.0",
+		Method:  "winc/setDecorations",
+		Params: struct {
+			Document int64            `json:"document"`
+			Revision int64            `json:"revision"`
+			Items    []decorationItem `json:"items"`
+		}{
+			Document: docID,
+			Revision: revision,
+			Items:    items,
+		},
 	})
+}
+
+// buildDecorationsWithinBudget 按丰富度从高到低尝试精简级别，确保最终 JSON-RPC 正文不超过 maxDecorationsBytes。
+func buildDecorationsWithinBudget(docID, revision int64, lines []string) ([]byte, decoTier, int, map[int]int, int, int, bool) {
+	tiers := []decoTier{decoTierFull, decoTierCompactMenu, decoTierCompactText, decoTierMinimal}
+	var lastItems []decorationItem
+	var lastFirst map[int]int
+	var lastMarked, lastGroups int
+	var lastTruncated bool
+
+	for _, tier := range tiers {
+		items, firstMap, markedCount, groupCount, truncated := buildDuplicateDecorationsWithTier(lines, tier)
+		body, err := marshalDecorationsEnvelope(docID, revision, items)
+		if err == nil && len(body) <= maxDecorationsBytes {
+			return body, tier, len(items), firstMap, markedCount, groupCount, truncated
+		}
+		lastItems, lastFirst, lastMarked, lastGroups, lastTruncated = items, firstMap, markedCount, groupCount, truncated
+	}
+
+	// 极端兜底：即使最小格式仍超上限，二分查找最大可发送前缀。
+	lo, hi, best := 0, len(lastItems), 0
+	var bestBody []byte
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		body, err := marshalDecorationsEnvelope(docID, revision, lastItems[:mid])
+		if err == nil && len(body) <= maxDecorationsBytes {
+			best = mid
+			bestBody = body
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if bestBody == nil {
+		bestBody, _ = marshalDecorationsEnvelope(docID, revision, nil)
+		best = 0
+	}
+	return bestBody, decoTierMinimal, best, lastFirst, lastMarked, lastGroups, best < lastMarked || lastTruncated
+}
+
+func (p *Plugin) sendDecorations(doc *docState, items []decorationItem) {
+	body, err := marshalDecorationsEnvelope(doc.document, doc.revision, items)
+	if err != nil {
+		return
+	}
+	_ = p.rpc.sendJSONBytes(body)
 }
 
 func (p *Plugin) refreshMarks(doc *docState, notifyResult bool) {
 	lines, _ := splitLogicalLines(doc.text)
-	items, firstMap, markedCount, groupCount, truncated := buildDuplicateDecorations(lines)
+	body, tier, sentCount, firstMap, markedCount, groupCount, truncated := buildDecorationsWithinBudget(doc.document, doc.revision, lines)
 	doc.dupFirstLine = firstMap
-	p.sendDecorations(doc, items)
+	if err := p.rpc.sendJSONBytes(body); err != nil {
+		if notifyResult {
+			p.notifyUser(fmt.Sprintf("发送重复项标记失败：%v", err), true)
+		}
+		return
+	}
 	if !notifyResult {
 		return
 	}
@@ -400,9 +475,13 @@ func (p *Plugin) refreshMarks(doc *docState, notifyResult bool) {
 	case groupCount == 0:
 		p.notifyUser("未发现重复行", false)
 	case truncated:
-		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，超出上限）", maxDecorations, markedCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记前 %d 行重复项（实际共 %d 行 / %d 组，已按协议上限截断）", sentCount, markedCount, groupCount), false)
+	case tier == decoTierCompactMenu:
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；已启用精简菜单以适配 1 MiB 协议上限）", sentCount, groupCount), false)
+	case tier >= decoTierCompactText:
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组；数量较多，已省略行内菜单以适配 1 MiB 协议上限）", sentCount, groupCount), false)
 	default:
-		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组）", markedCount, groupCount), false)
+		p.notifyUser(fmt.Sprintf("已标记 %d 行重复项（共 %d 组）", sentCount, groupCount), false)
 	}
 }
 

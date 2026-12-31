@@ -634,3 +634,88 @@ func TestEdgeCaseFixes(t *testing.T) {
 		t.Fatalf("shortExtractLabel changed short label: %q", got)
 	}
 }
+
+func TestLargeDuplicateDecorationsStayUnder1MiB(t *testing.T) {
+	// 复现用户场景：1952 行，其中 131 组共 1849 行重复 + 103 行唯一
+	lines := make([]string, 0, 1952)
+	for g := 0; g < 131; g++ {
+		count := 14
+		if g < 15 {
+			count = 15 // 15*15 + 116*14 = 225 + 1624 = 1849
+		}
+		for k := 0; k < count; k++ {
+			lines = append(lines, fmt.Sprintf("dup-group-%03d.example.com", g))
+		}
+	}
+	for u := 0; u < 103; u++ {
+		lines = append(lines, fmt.Sprintf("unique-%03d.example.com", u))
+	}
+	if len(lines) != 1952 {
+		t.Fatalf("setup error: got %d lines", len(lines))
+	}
+
+	// 验证旧的完整格式确实超过 Winc MAX_OTHER (1 MiB)
+	fullItems, _, marked, groups, _ := buildDuplicateDecorationsWithTier(lines, decoTierFull)
+	fullBody, err := marshalDecorationsEnvelope(1, 1, fullItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("1849 items decoTierFull size = %d bytes (limit 1 MiB = %d)", len(fullBody), 1<<20)
+	if len(fullBody) <= 1<<20 {
+		t.Fatalf("expected decoTierFull for 1849 items to exceed 1 MiB, got %d bytes", len(fullBody))
+	}
+	if marked != 1849 || groups != 131 {
+		t.Fatalf("unexpected counts: marked=%d groups=%d", marked, groups)
+	}
+
+	// 验证自适应精简后保留全部 1849 条标记且带可点击菜单，且总大小 < 1 MiB
+	body, tier, sentCount, _, gotMarked, gotGroups, truncated := buildDecorationsWithinBudget(1, 1, lines)
+	t.Logf("1849 items selected tier=%d size=%d bytes sent=%d", tier, len(body), sentCount)
+	if len(body) > maxDecorationsBytes || len(body) >= 1<<20 {
+		t.Fatalf("message still exceeds limit: %d bytes", len(body))
+	}
+	if sentCount != 1849 || gotMarked != 1849 || gotGroups != 131 || truncated {
+		t.Fatalf("expected all 1849 markers intact: sent=%d marked=%d groups=%d truncated=%v", sentCount, gotMarked, gotGroups, truncated)
+	}
+	if tier != decoTierCompactMenu {
+		t.Fatalf("expected decoTierCompactMenu to preserve click menu for 1849 items, got tier %d", tier)
+	}
+	if strings.Contains(string(body), `"id":""`) {
+		t.Fatal("payload must not contain empty id")
+	}
+
+	// 压测 5000 与 10000 行重复：始终 <= maxDecorationsBytes 且无非法空 id / 缺失菜单 id
+	for _, total := range []int{5000, 10000} {
+		big := make([]string, total)
+		for i := 0; i < total; i++ {
+			big[i] = fmt.Sprintf("item-%04d", i%(total/2))
+		}
+		b, tr, sc, _, _, _, trunc := buildDecorationsWithinBudget(1, 1, big)
+		t.Logf("%d items selected tier=%d size=%d bytes sent=%d truncated=%v", total, tr, len(b), sc, trunc)
+		if len(b) > maxDecorationsBytes || len(b) >= 1<<20 {
+			t.Fatalf("%d items exceeded limit: %d bytes", total, len(b))
+		}
+		if strings.Contains(string(b), `"id":""`) {
+			t.Fatalf("%d items contained empty id", total)
+		}
+		var env struct {
+			Params struct {
+				Items []decorationItem `json:"items"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(b, &env); err != nil {
+			t.Fatalf("unmarshal %d items: %v", total, err)
+		}
+		if len(env.Params.Items) != sc || sc != total {
+			t.Fatalf("%d items expected all sent, got %d (sent=%d)", total, len(env.Params.Items), sc)
+		}
+		for _, it := range env.Params.Items {
+			if it.Text == "" {
+				t.Fatalf("empty text in item line %d", it.Line)
+			}
+			if len(it.Menu) > 0 && it.ID == "" {
+				t.Fatalf("menu present without id in item line %d", it.Line)
+			}
+		}
+	}
+}
