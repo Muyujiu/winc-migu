@@ -12,9 +12,7 @@
   "menu.clearMarks": "MiGu: Clear Duplicate Marks",
   "menu.removeDuplicates": "MiGu: Remove Duplicate Lines",
   "button.codec": "Codec",
-  "button.autoFormat": "Auto Format",
   "button.format": "Format",
   "button.extract": "Extract",
-  "button.sort": "Sort",
-  "button.markDuplicates": "Duplicates"
+  "button.line": "Sort & Dedupe"
 }

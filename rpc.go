@@ -1002,6 +1002,38 @@ func (p *Plugin) onAction(raw json.RawMessage) {
 				p.actionExtract(ed, opt)
 			})
 		})
+	case "line-menu":
+		opts := sortOptions()
+		items := make([]map[string]string, 0, len(opts)+3)
+		items = append(items,
+			map[string]string{"label": "标记重复行", "detail": "高亮并标记全部重复的非空白行（左键点击标注可弹操作菜单）"},
+			map[string]string{"label": "删除重复行（保留首次）", "detail": "删除全文或选中区域内的重复非空白行（可撤销）"},
+			map[string]string{"label": "清除重复项标记", "detail": "清除当前文档的重复行标注"},
+		)
+		for _, opt := range opts {
+			items = append(items, map[string]string{"label": opt.Label, "detail": opt.Detail})
+		}
+		p.showPick("迷谷：排序与去重", "输入重复、字母、数字、字数、日期、出现次数、ipv4、ipv6", items, func(idx int) {
+			switch idx {
+			case 0:
+				p.withActiveEditor(func(ed editorState) {
+					doc := p.docs[ed.Document]
+					doc.autoMark = true
+					p.refreshMarks(doc, true)
+				})
+			case 1:
+				p.withActiveEditor(p.actionRemoveDuplicates)
+			case 2:
+				p.withActiveEditor(func(ed editorState) {
+					p.clearMarks(p.docs[ed.Document], true)
+				})
+			default:
+				opt := opts[idx-3]
+				p.withActiveEditor(func(ed editorState) {
+					p.actionSort(ed, opt)
+				})
+			}
+		})
 	case "sort-menu":
 		opts := sortOptions()
 		items := make([]map[string]string, len(opts))

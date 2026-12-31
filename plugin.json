@@ -175,16 +175,10 @@
         "icon": "winc:code"
       },
       {
-        "command": "main:migu.auto-format",
-        "where": "toolbar",
-        "title": "%button.autoFormat%",
-        "icon": "winc:format"
-      },
-      {
         "command": "main:migu.format-menu",
         "where": "toolbar",
         "title": "%button.format%",
-        "icon": "winc:list"
+        "icon": "winc:format"
       },
       {
         "command": "main:migu.extract-menu",
@@ -193,16 +187,10 @@
         "icon": "winc:filter"
       },
       {
-        "command": "main:migu.sort-menu",
+        "command": "main:migu.line-menu",
         "where": "toolbar",
-        "title": "%button.sort%",
+        "title": "%button.line%",
         "icon": "winc:list"
-      },
-      {
-        "command": "main:migu.mark-duplicates",
-        "where": "toolbar",
-        "title": "%button.markDuplicates%",
-        "icon": "winc:warning"
       }
     ]
   }

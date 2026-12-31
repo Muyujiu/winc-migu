@@ -12,9 +12,7 @@
   "menu.clearMarks": "迷谷：清除重复项标记",
   "menu.removeDuplicates": "迷谷：删除重复行（保留首次）",
   "button.codec": "编解码",
-  "button.autoFormat": "自动格式化",
   "button.format": "格式化",
   "button.extract": "提取",
-  "button.sort": "排序",
-  "button.markDuplicates": "标记重复"
+  "button.line": "排序与去重"
 }

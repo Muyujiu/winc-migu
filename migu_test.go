@@ -1119,3 +1119,96 @@ func TestFormatMenuEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
+
+func TestLineMenuEndToEnd(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "migu")
+	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	}()
+
+	client := NewRPC(stdout, stdin)
+	text := "b\na\nb\n"
+	replyJSON, _ := json.Marshal(editorState{
+		Document:   12,
+		Revision:   1,
+		Text:       text,
+		Selections: []selectionRange{{Start: position{1, 1}, End: position{1, 1}}},
+	})
+
+	client.Notify("winc/initialize", map[string]any{"protocol": 1})
+	client.Notify("winc/documentOpened", map[string]any{"document": 12, "revision": 1, "text": text})
+
+	// 1. 打开合并菜单 line-menu → 校验含重复行与排序项，选择 index 0（标记重复行）
+	client.Notify("winc/action", map[string]any{"action": "line-menu"})
+	pickReq, err := client.Read()
+	if err != nil || pickReq.Method != "winc/showPick" {
+		t.Fatalf("expected winc/showPick for line-menu, got %+v (%v)", pickReq, err)
+	}
+	body := string(pickReq.Params)
+	for _, want := range []string{"标记重复行", "删除重复行（保留首次）", "清除重复项标记", "IPv4 地址升序排序"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("line-menu missing %q: %s", want, body)
+		}
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickReq.ID, "result": map[string]any{"index": 0}})
+	getEd, err := client.Read()
+	if err != nil || getEd.Method != "winc/getEditor" {
+		t.Fatalf("expected winc/getEditor for mark-duplicates, got %+v (%v)", getEd, err)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+	dec, err := client.Read()
+	if err != nil || dec.Method != "winc/setDecorations" {
+		t.Fatalf("expected winc/setDecorations, got %+v (%v)", dec, err)
+	}
+	_, _ = client.Read() // notify
+
+	// 2. 再次打开 line-menu → 选择 index 3（按字母升序排序）
+	client.Notify("winc/action", map[string]any{"action": "line-menu"})
+	pickReq, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": pickReq.ID, "result": map[string]any{"index": 3}})
+	getEd, _ = client.Read()
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": getEd.ID, "result": json.RawMessage(replyJSON)})
+	editReq, err := client.Read()
+	if err != nil || editReq.Method != "winc/applyEdit" {
+		t.Fatalf("expected winc/applyEdit for sort from line-menu, got %+v (%v)", editReq, err)
+	}
+	var editParams struct {
+		Edits []textEdit `json:"edits"`
+	}
+	_ = json.Unmarshal(editReq.Params, &editParams)
+	if len(editParams.Edits) != 1 || applyIncrementalChange(text, editParams.Edits[0].Start, editParams.Edits[0].End, editParams.Edits[0].Text) != "a\nb\nb\n" {
+		t.Fatalf("unexpected edit from line-menu sort: %+v", editParams.Edits)
+	}
+	_ = client.sendRaw(map[string]any{"jsonrpc": "2.0", "id": editReq.ID, "result": map[string]any{"applied": true}})
+	_, _ = client.Read() // notify
+
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("binary exited with error: %v (stderr: %s)", err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}
