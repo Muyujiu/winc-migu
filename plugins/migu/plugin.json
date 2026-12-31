@@ -1,14 +1,15 @@
 {
   "manifestVersion": 1,
   "type": "code",
-  "id": "migu",
+  "id": "muyujiu.migu",
   "name": "%plugin.name%",
   "version": "0.2.1",
   "winc": ">=0.4.0",
   "license": "MIT",
   "description": "%plugin.description%",
   "categories": [
-    "tools"
+    "tools",
+    "formatters"
   ],
   "permissions": [
     {
@@ -77,7 +78,7 @@
     ],
     "menus": [
       {
-        "command": "main:migu.auto-decode",
+        "command": "main:muyujiu.migu.auto-decode",
         "where": [
           "selection",
           "editor"
@@ -87,7 +88,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.codec-menu",
+        "command": "main:muyujiu.migu.codec-menu",
         "where": [
           "editor",
           "selection"
@@ -97,7 +98,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.extract-menu",
+        "command": "main:muyujiu.migu.extract-menu",
         "where": [
           "editor",
           "selection"
@@ -107,7 +108,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.sort-menu",
+        "command": "main:muyujiu.migu.sort-menu",
         "where": [
           "editor",
           "selection"
@@ -117,7 +118,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.mark-duplicates",
+        "command": "main:muyujiu.migu.mark-duplicates",
         "where": [
           "editor",
           "selection"
@@ -127,7 +128,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.clear-marks",
+        "command": "main:muyujiu.migu.clear-marks",
         "where": [
           "editor",
           "selection"
@@ -137,7 +138,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.auto-format",
+        "command": "main:muyujiu.migu.auto-format",
         "where": [
           "selection",
           "editor"
@@ -147,7 +148,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.format-menu",
+        "command": "main:muyujiu.migu.format-menu",
         "where": [
           "editor",
           "selection"
@@ -157,7 +158,7 @@
         "position": "end"
       },
       {
-        "command": "main:migu.remove-duplicates",
+        "command": "main:muyujiu.migu.remove-duplicates",
         "where": [
           "editor",
           "selection"
@@ -169,25 +170,25 @@
     ],
     "buttons": [
       {
-        "command": "main:migu.codec-menu",
+        "command": "main:muyujiu.migu.codec-menu",
         "where": "toolbar",
         "title": "%button.codec%",
         "icon": "winc:code"
       },
       {
-        "command": "main:migu.format-menu",
+        "command": "main:muyujiu.migu.format-menu",
         "where": "toolbar",
         "title": "%button.format%",
         "icon": "winc:format"
       },
       {
-        "command": "main:migu.extract-menu",
+        "command": "main:muyujiu.migu.extract-menu",
         "where": "toolbar",
         "title": "%button.extract%",
         "icon": "winc:filter"
       },
       {
-        "command": "main:migu.line-menu",
+        "command": "main:muyujiu.migu.line-menu",
         "where": "toolbar",
         "title": "%button.line%",
         "icon": "winc:list"

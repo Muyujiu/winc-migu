@@ -27,11 +27,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, re
-          m = json.load(open("plugin.json", encoding="utf-8"))
-          zh = json.load(open("locales/zh-CN.json", encoding="utf-8"))
-          en = json.load(open("locales/en-US.json", encoding="utf-8"))
-          for req in ("id", "name", "version", "winc"):
+          m = json.load(open("plugins/migu/plugin.json", encoding="utf-8"))
+          zh = json.load(open("plugins/migu/locales/zh-CN.json", encoding="utf-8"))
+          en = json.load(open("plugins/migu/locales/en-US.json", encoding="utf-8"))
+          for req in ("manifestVersion", "type", "id", "name", "version", "winc", "license"):
               assert req in m and m[req], f"missing required field: {req}"
+          assert "." in m["id"] and m["id"].islower(), f"plugin id must be dotted lowercase: {m['id']}"
           keys = set(re.findall(r"%([a-zA-Z0-9._-]+)%", json.dumps(m, ensure_ascii=False)))
           assert keys == set(zh.keys()), f"zh-CN locale mismatch: {keys ^ set(zh.keys())}"
           assert keys == set(en.keys()), f"en-US locale mismatch: {keys ^ set(en.keys())}"

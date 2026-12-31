@@ -155,7 +155,7 @@ jobs:
           version = os.environ["VERSION"]
           binaries = json.loads(Path("dist/binaries.json").read_text(encoding="utf-8"))
 
-          manifest_path = Path("plugin.json")
+          manifest_path = Path("plugins/migu/plugin.json")
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
           manifest["version"] = version
           manifest["permissions"] = [
@@ -176,11 +176,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if git diff --quiet -- plugin.json; then
-            echo "plugin.json already up to date"
+          if git diff --quiet -- plugins/migu/plugin.json; then
+            echo "plugins/migu/plugin.json already up to date"
             exit 0
           fi
 
-          git add plugin.json
+          git add plugins/migu/plugin.json
           git commit -m "chore: update main.binaries for $TAG [skip ci]"
           git push origin main
